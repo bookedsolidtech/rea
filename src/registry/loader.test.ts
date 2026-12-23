@@ -65,6 +65,29 @@ servers:
     expect(() => loadRegistry(baseDir)).toThrow(/Invalid registry schema/);
   });
 
+  it.each([
+    ['both enabled', 'true', 'true'],
+    ['first disabled', 'false', 'true'],
+    ['second disabled', 'true', 'false'],
+  ])('rejects duplicate server names (%s), sync and async', async (_label, first, second) => {
+    const yaml = `version: "1"
+servers:
+  - name: mock
+    command: node
+    args: ["one.js"]
+    enabled: ${first}
+  - name: other
+    command: node
+  - name: mock
+    command: node
+    args: ["two.js"]
+    enabled: ${second}
+`;
+    await fs.writeFile(path.join(baseDir, '.rea', 'registry.yaml'), yaml, 'utf8');
+    expect(() => loadRegistry(baseDir)).toThrow(/duplicate server name: mock \(/);
+    await expect(loadRegistryAsync(baseDir)).rejects.toThrow(/duplicate server name: mock \(/);
+  });
+
   it('rejects unknown fields (strict schema)', async () => {
     const bad = `version: "1"
 servers:

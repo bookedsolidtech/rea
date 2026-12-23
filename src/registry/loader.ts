@@ -16,6 +16,21 @@ import { interpolateEnv } from './interpolate.js';
 import type { Registry, RegistryReviewer, RegistryServer } from './types.js';
 
 /**
+ * Names declared more than once, each listed once. Trust, routing and the
+ * downstream pool are all keyed by server name, so two entries that share a
+ * name cannot be told apart after load.
+ */
+export function duplicateServerNames(servers: ReadonlyArray<{ name: string }>): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of servers) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  return [...duplicates];
+}
+
+/**
  * Regex used to refuse passthrough of var names that look like secrets.
  * Explicit `env:` mapping is the escape hatch — if a user types the value into
  * the registry, the operator has consciously authorized it. Passthrough pulls
@@ -84,7 +99,18 @@ const RegistryReviewerSchema = z.enum(['codex', 'claude-self']);
 const RegistrySchema = z
   .object({
     version: z.literal('1'),
-    servers: z.array(RegistryServerSchema).default([]),
+    // Disabled entries count too: they are fingerprinted like enabled ones.
+    servers: z
+      .array(RegistryServerSchema)
+      .default([])
+      .superRefine((servers, ctx) => {
+        for (const name of duplicateServerNames(servers)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `duplicate server name: ${name} (each server must have a unique name)`,
+          });
+        }
+      }),
     reviewer: RegistryReviewerSchema.optional(),
   })
   .strict();
