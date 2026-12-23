@@ -42,7 +42,9 @@ import {
   META_HEALTH_TOOL_NAME,
   META_SERVER_NAME,
   META_TOOL_NAME,
+  blockedServersNotice,
   buildHealthSnapshot,
+  formatBlockedNames,
   metaHealthToolDescriptor,
   sanitizeHealthSnapshot,
 } from './meta/health.js';
@@ -65,6 +67,7 @@ import { CircuitBreaker } from './circuit-breaker.js';
 import { currentSessionId } from './session.js';
 import { SessionBlockerTracker, type SessionBlockerEvent } from './session-blocker.js';
 import { LiveStatePublisher } from './live-state.js';
+import type { BlockedServer } from '../registry/tofu-gate.js';
 import type { Registry } from '../registry/types.js';
 import type { Policy } from '../policy/types.js';
 import { InvocationStatus, Tier } from '../policy/types.js';
@@ -76,6 +79,13 @@ export interface GatewayOptions {
   baseDir: string;
   policy: Policy;
   registry: Registry;
+  /**
+   * Enabled servers the TOFU gate removed from `registry` before this call.
+   * Reporting only: they are never connected. Without this the gateway cannot
+   * tell "blocked" from "never declared". Fixed for the process lifetime,
+   * because the registry and fingerprint store are read once at boot.
+   */
+  blockedServers?: readonly BlockedServer[];
   /**
    * Optional structured logger. If omitted, a default logger is created that
    * writes to `process.stderr` honoring `REA_LOG_LEVEL`. Tests inject their
@@ -235,6 +245,7 @@ export function createGateway(opts: GatewayOptions): GatewayHandle {
   const serverCommonRoot = resolveCommonRoot(baseDir, () => {}).commonRoot;
   const logger = opts.logger ?? createLogger({ base: { session_id: currentSessionId() } });
   const metrics = opts.metrics;
+  const blockedServers = opts.blockedServers ?? [];
   const pool = new DownstreamPool(registry, logger);
   const gatewayVersion = getPkgVersion();
   const startedAtMs = Date.now();
@@ -280,9 +291,12 @@ export function createGateway(opts: GatewayOptions): GatewayHandle {
   // condition without parsing stderr.
   let healthAuditFailCount = 0;
 
+  // `instructions` is sent in the initialize result, so a client learns about
+  // a blocked server without calling anything. Omitted when nothing is blocked.
+  const instructions = blockedServersNotice(blockedServers);
   const server = new Server(
     { name: 'rea', version: gatewayVersion },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, ...(instructions !== null ? { instructions } : {}) },
   );
 
   // Build the circuit breaker with observability hooks wired in — state
@@ -399,7 +413,7 @@ export function createGateway(opts: GatewayOptions): GatewayHandle {
     // downstream state. This is the systemic answer to the "listTools came
     // back empty, now what?" diagnostic gap — the LLM can always call
     // health to find out why.
-    const metaTool = metaHealthToolDescriptor();
+    const metaTool = metaHealthToolDescriptor(blockedServers);
     if (pool.size === 0) return { tools: [metaTool] };
     const prefixed = await pool.listAllTools();
     return {
@@ -455,6 +469,7 @@ export function createGateway(opts: GatewayOptions): GatewayHandle {
         startedAtMs,
         policy,
         downstreams: pool.healthSnapshot(),
+        blockedServers,
         halt: haltState.halt,
         haltReason: haltState.reason,
         auditFailCount: healthAuditFailCount,
@@ -554,7 +569,10 @@ export function createGateway(opts: GatewayOptions): GatewayHandle {
       if (context.status !== InvocationStatus.Allowed) return;
       if (pool.size === 0) {
         context.status = InvocationStatus.Denied;
-        context.error = 'No downstream servers in .rea/registry.yaml — add one to enable proxying';
+        context.error =
+          blockedServers.length > 0
+            ? `No downstream servers available — blocked by TOFU fingerprint drift: ${formatBlockedNames(blockedServers)}. Call ${META_HEALTH_TOOL_NAME} for details.`
+            : 'No downstream servers in .rea/registry.yaml — add one to enable proxying';
         return;
       }
       metrics?.incDownstreamCall(serverName);
@@ -634,7 +652,10 @@ export function createGateway(opts: GatewayOptions): GatewayHandle {
       logger.info({
         event: 'gateway.no_downstreams',
         message:
-          'no downstream servers in .rea/registry.yaml — running in no-op mode. Add servers to enable proxying.',
+          blockedServers.length > 0
+            ? `no downstream servers available — ${blockedServers.length} enabled in .rea/registry.yaml but blocked by TOFU fingerprint drift: ${formatBlockedNames(blockedServers)}. Inspect the registry change before accepting it.`
+            : 'no downstream servers in .rea/registry.yaml — running in no-op mode. Add servers to enable proxying.',
+        ...(blockedServers.length > 0 ? { blocked_count: blockedServers.length } : {}),
       });
     } else {
       for (const s of registry.servers) {

@@ -53,6 +53,31 @@ export interface TofuGateResult {
   classifications: TofuClassification[];
 }
 
+/** An enabled server the gate dropped, in the shape the gateway reports it. */
+export interface BlockedServer {
+  name: string;
+  reason: 'fingerprint_drift';
+}
+
+/**
+ * Derive the servers that are missing from the gateway BECAUSE of drift, from
+ * the classifications the gate already made (nothing is re-fingerprinted).
+ *
+ * Disabled servers are left out: they would not have connected anyway, so a
+ * drifted one is not an outage. It still gets the stderr banner and audit
+ * record at every boot, and it is reported here as soon as it is enabled,
+ * because blocked drift never updates the stored fingerprint.
+ */
+export function blockedEnabledServers(
+  classifications: TofuClassification[],
+  servers: RegistryServer[],
+): BlockedServer[] {
+  const enabled = new Set(servers.filter((s) => s.enabled).map((s) => s.name));
+  return classifications
+    .filter((c) => c.verdict === 'drifted' && !c.bypassed && enabled.has(c.server))
+    .map((c) => ({ name: c.server, reason: 'fingerprint_drift' }));
+}
+
 /**
  * Apply the TOFU gate and return the filtered server set for the pool.
  *

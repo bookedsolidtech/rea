@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadPolicy } from '../policy/loader.js';
 import { loadRegistry } from '../registry/loader.js';
-import { applyTofuGate } from '../registry/tofu-gate.js';
+import { applyTofuGate, blockedEnabledServers, type BlockedServer } from '../registry/tofu-gate.js';
 import { createGateway } from '../gateway/server.js';
 import { CodexProbe } from '../gateway/observability/codex-probe.js';
 import {
@@ -263,9 +263,11 @@ export async function runServe(): Promise<void> {
   // fingerprint — skip the gate entirely to avoid a redundant disk write
   // on zero-server installs.
   let gatedRegistry = registry;
+  let blockedServers: BlockedServer[] = [];
   try {
     if (registry.servers.length > 0) {
-      const { accepted } = await applyTofuGate(baseDir, registry.servers, logger);
+      const { accepted, classifications } = await applyTofuGate(baseDir, registry.servers, logger);
+      blockedServers = blockedEnabledServers(classifications, registry.servers);
       const acceptedNames = new Set(accepted.map((s) => s.name));
       gatedRegistry = {
         ...registry,
@@ -300,6 +302,7 @@ export async function runServe(): Promise<void> {
     baseDir,
     policy,
     registry: gatedRegistry,
+    blockedServers,
     logger,
     metrics: metricsRegistry,
     // 0.9.0 — let the gateway own live writes to serve.state.json so
