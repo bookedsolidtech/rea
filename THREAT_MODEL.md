@@ -441,6 +441,7 @@ Ref: `scripts/tarball-smoke.sh`, `scripts/dist-regression-gate.sh`, `.github/wor
 
 - On first successful connect, the gateway records a SHA-256 fingerprint of each downstream's **canonicalized registry config path** — `name`, `command`, `args`, the sorted KEY SET of `env` (values excluded so secret rotation doesn't trip drift), `env_passthrough`, and `tier_overrides` — to `.rea/fingerprints.json`. Trust-On-First-Use (TOFU) by config-path hash, not by tool-surface or binary hash.
 - Subsequent connects re-compute the fingerprint and compare. A mismatch is a **hard fail**: the downstream is marked unhealthy, a structured log + audit record names the drift, and the gateway refuses to route calls to it. The operator must inspect the registry delta and either clear the fingerprint entry (re-pin) or acknowledge the drift via one-shot `REA_ACCEPT_DRIFT=<name>`.
+- Server names must be unique, counting disabled entries. Trust is keyed by name, so a second entry under a trusted name could otherwise inherit that trust. The registry loader refuses duplicates, and the gate refuses them again on its own before it reads the store.
 - `fingerprints.json` is gitignored by default via the `.rea/` managed block so a local re-pin does not pollute history.
 - Scope is explicitly **path-only, not binary, and not tool-surface**. Binary hashing would turn TOFU into a slow-boot tax and would trip false-positive drift on every legitimate MCP server upgrade. Tool-surface hashing was considered and deferred — see residual risk below.
 

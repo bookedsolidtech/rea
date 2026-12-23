@@ -22,6 +22,7 @@
  * tool catalog.
  */
 
+import { duplicateServerNames } from './loader.js';
 import type { RegistryServer } from './types.js';
 import { Tier, InvocationStatus } from '../policy/types.js';
 import { appendAuditRecord } from '../audit/append.js';
@@ -93,6 +94,15 @@ export async function applyTofuGate(
   servers: RegistryServer[],
   logger?: Logger,
 ): Promise<TofuGateResult> {
+  // The loader already refuses duplicate names. Repeated here because this
+  // gate matches verdicts to servers by name: with a duplicate, one entry's
+  // trusted fingerprint would admit the other. Throws before the store is
+  // read or written.
+  const duplicates = duplicateServerNames(servers);
+  if (duplicates.length > 0) {
+    throw new Error(`duplicate server name(s) in registry: ${duplicates.join(', ')}`);
+  }
+
   const log = logger ?? createLogger();
   const acceptDrift = process.env.REA_ACCEPT_DRIFT;
 
