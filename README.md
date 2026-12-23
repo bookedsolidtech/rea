@@ -643,7 +643,8 @@ takes effect on the next tool call.
 
 The gateway advertises a single built-in tool, `__rea__health`, in every
 `listTools` response. Calling it returns gateway version, uptime, HALT
-state, policy summary, and per-downstream health. The handler
+state, policy summary, per-downstream health, and any enabled server
+blocked by [TOFU drift](#tofu-drift-detection). The handler
 **short-circuits the middleware chain** — it is callable under HALT and at
 any autonomy level — because it is the tool an operator reaches for when
 everything else is frozen. Every invocation still writes an audit record.
@@ -654,6 +655,15 @@ audit record. Operators who genuinely need error strings on the MCP wire
 can opt in via `policy.gateway.health.expose_diagnostics: true`; the
 short-circuit still runs the full redact + injection-classify sanitizer
 pass before emitting.
+
+`blocked_servers[]` lists each enabled server withheld by TOFU drift
+(`name`, `reason`, `remediation`), up to 20 entries; `summary.blocked` is
+the full count. Blocked servers are not part of `downstreams` or
+`summary.registered`. This block is gateway-generated, so it is present
+whatever `expose_diagnostics` says. While something is blocked, the tool's
+description and the gateway's MCP `instructions` name the servers too.
+Drift can mean tampering: inspect the `.rea/registry.yaml` change before
+running `rea tofu accept`, then restart or reconnect the gateway.
 
 ### Audit log
 

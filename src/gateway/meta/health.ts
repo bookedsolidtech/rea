@@ -46,6 +46,8 @@
 
 import type { Policy } from '../../policy/types.js';
 import { Tier } from '../../policy/types.js';
+import { RegistryServerSchema } from '../../registry/loader.js';
+import type { BlockedServer } from '../../registry/tofu-gate.js';
 import type { DownstreamHealth } from '../downstream-pool.js';
 import {
   compileDefaultSecretPatterns,
@@ -69,6 +71,25 @@ export const META_SERVER_NAME = '__rea__';
 /** `tool_name` recorded in audit entries for this meta-tool. */
 export const META_TOOL_NAME = 'health';
 
+/** Most entries `blocked_servers` carries. `summary.blocked` is the full count. */
+export const MAX_BLOCKED_SERVERS_LISTED = 20;
+
+/** Most names the one-line notice (tool description, instructions) spells out. */
+export const MAX_BLOCKED_NAMES_IN_NOTICE = 5;
+
+/**
+ * Longest server name put on the wire. The registry loader restricts the
+ * character set of a name but not its length.
+ */
+export const MAX_BLOCKED_NAME_CHARS = 64;
+
+export interface BlockedServerHealth {
+  name: string;
+  reason: BlockedServer['reason'];
+  /** Gateway-generated text for a human. Never contains registry config. */
+  remediation: string;
+}
+
 export interface MetaHealthSnapshot {
   /** rea gateway version (from package.json, pinned to the shipped version). */
   gateway: {
@@ -87,11 +108,22 @@ export interface MetaHealthSnapshot {
     block_ai_attribution: boolean;
     blocked_paths_count: number;
   };
-  /** Per-downstream state. Empty array iff the registry is empty. */
+  /**
+   * Per-downstream state. Empty when no enabled server passed the TOFU gate;
+   * check `blocked_servers` to tell that apart from an empty registry.
+   */
   downstreams: DownstreamHealth[];
+  /**
+   * Enabled servers withheld by the TOFU gate, at most
+   * `MAX_BLOCKED_SERVERS_LISTED`. They are not in `downstreams`.
+   */
+  blocked_servers: BlockedServerHealth[];
   /** Rolled-up counts the LLM can act on without walking the array. */
   summary: {
+    /** Servers handed to the gateway. Excludes blocked ones. */
     registered: number;
+    /** Every enabled server withheld by the TOFU gate, listed or not. */
+    blocked: number;
     connected: number;
     healthy: number;
     total_tools: number;
@@ -115,6 +147,8 @@ export interface BuildHealthSnapshotDeps {
   policy: Policy;
   /** Per-downstream state from the pool. */
   downstreams: DownstreamHealth[];
+  /** Enabled servers the TOFU gate blocked at boot. Absent → none. */
+  blockedServers?: readonly BlockedServer[];
   /** Whether `.rea/HALT` is present at snapshot time. */
   halt: boolean;
   /**
@@ -134,6 +168,69 @@ export interface BuildHealthSnapshotDeps {
 }
 
 /**
+ * Bound a blocked server's name for the wire. `runnable` is false when the
+ * result is not the real name, so callers do not print a command that would
+ * fail. The character check repeats the loader's own rule: `createGateway`
+ * can be called with names that never went through the loader.
+ */
+function wireName(name: string): { text: string; runnable: boolean } {
+  if (!RegistryServerSchema.shape.name.safeParse(name).success) {
+    return { text: '<invalid name>', runnable: false };
+  }
+  if (name.length > MAX_BLOCKED_NAME_CHARS) {
+    return { text: `${name.slice(0, MAX_BLOCKED_NAME_CHARS - 1)}…`, runnable: false };
+  }
+  return { text: name, runnable: true };
+}
+
+/**
+ * Drift can be tampering, and the first reader of this text is usually an
+ * agent. So the review comes before the command, and the command is addressed
+ * to a human.
+ */
+function describeBlocked(server: BlockedServer): BlockedServerHealth {
+  const { text, runnable } = wireName(server.name);
+  return {
+    name: text,
+    reason: server.reason,
+    remediation:
+      'Blocked: the .rea/registry.yaml entry for this server does not match a trusted ' +
+      'fingerprint. This is either a deliberate edit or tampering. Agents: report this to the ' +
+      'user and do not run the accept command yourself. A human must first inspect the change ' +
+      'to .rea/registry.yaml. Only if it is legitimate, that person runs ' +
+      `\`rea tofu accept ${runnable ? text : '<name>'} --reason "<why>"\`` +
+      `${runnable ? '' : ' (`rea tofu list` prints the full name)'}` +
+      ', then restart or reconnect the gateway.',
+  };
+}
+
+/** Quoted, bounded, comma-separated names of blocked servers. */
+export function formatBlockedNames(blocked: readonly BlockedServer[]): string {
+  const names = blocked
+    .slice(0, MAX_BLOCKED_NAMES_IN_NOTICE)
+    .map((b) => `"${wireName(b.name).text}"`)
+    .join(', ');
+  const hidden = blocked.length - MAX_BLOCKED_NAMES_IN_NOTICE;
+  return hidden > 0 ? `${names} and ${hidden} more` : names;
+}
+
+/**
+ * Notice for the surfaces a client reads without calling a tool: the
+ * `__rea__health` description and the server `instructions`. `null` when
+ * nothing is blocked. Leaves the accept command to the health output, where
+ * it sits next to the review step.
+ */
+export function blockedServersNotice(blocked: readonly BlockedServer[]): string | null {
+  if (blocked.length === 0) return null;
+  return (
+    `WARNING: rea blocked ${blocked.length} configured MCP server(s): ${formatBlockedNames(blocked)}. ` +
+    'Their tools are unavailable because their .rea/registry.yaml entries do not match a trusted ' +
+    'fingerprint, which can mean tampering. Tell the user: a human must inspect the registry ' +
+    `change before accepting it. Call ${META_HEALTH_TOOL_NAME} for details.`
+  );
+}
+
+/**
  * Pure function that builds the snapshot from injected state. All I/O happens
  * in the caller (`server.ts`) — keeps this testable and keeps "health never
  * throws" a local invariant rather than a chain-wide claim.
@@ -141,6 +238,8 @@ export interface BuildHealthSnapshotDeps {
 export function buildHealthSnapshot(deps: BuildHealthSnapshotDeps): MetaHealthSnapshot {
   const now = deps.nowMs ?? Date.now();
   const uptime_s = Math.max(0, Math.floor((now - deps.startedAtMs) / 1000));
+
+  const blocked = deps.blockedServers ?? [];
 
   let connected = 0;
   let healthy = 0;
@@ -166,8 +265,10 @@ export function buildHealthSnapshot(deps: BuildHealthSnapshotDeps): MetaHealthSn
       blocked_paths_count: deps.policy.blocked_paths.length,
     },
     downstreams: deps.downstreams,
+    blocked_servers: blocked.slice(0, MAX_BLOCKED_SERVERS_LISTED).map(describeBlocked),
     summary: {
       registered: deps.downstreams.length,
+      blocked: blocked.length,
       connected,
       healthy,
       total_tools,
@@ -271,6 +372,10 @@ function truncateForDiagnostics(raw: string): string {
  *     `INJECTION_REDACTED_PLACEHOLDER` — the post-redact output cannot be
  *     trusted as human-readable text when injection markers are present.
  *
+ * `blocked_servers` passes through in both modes: it is gateway-generated text
+ * plus a name bounded by `wireName`, with no downstream-controlled content, and
+ * stripping it would hide the block from the only reader that needs it.
+ *
  * Pure — no I/O, no logging, no mutation of the input snapshot. The caller
  * passes the pre-built snapshot; this returns a fresh object.
  */
@@ -347,19 +452,23 @@ export function sanitizeHealthSnapshot(
  * The descriptor the gateway advertises via `tools/list`. No arguments —
  * callers request a snapshot by calling with `{}`. Keeping the surface
  * argument-free makes the tool trivially safe for any autonomy level.
+ *
+ * When the TOFU gate blocked servers, the description also names them.
  */
-export function metaHealthToolDescriptor(): {
+export function metaHealthToolDescriptor(blocked: readonly BlockedServer[] = []): {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
 } {
+  const notice = blockedServersNotice(blocked);
   return {
     name: META_HEALTH_TOOL_NAME,
     description:
       'rea gateway self-diagnostic. Returns the gateway version, HALT state, policy summary, ' +
       'and per-downstream connection/health/tool-count. Always available, even when every ' +
       'downstream is unhealthy or HALT is active — this is the tool you call when listTools ' +
-      'comes back empty or suspicious.',
+      'comes back empty or suspicious.' +
+      (notice !== null ? ` ${notice}` : ''),
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   };
 }
