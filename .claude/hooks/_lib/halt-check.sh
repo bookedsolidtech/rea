@@ -15,13 +15,25 @@
 # non-zero return. Only set the safer subset.
 set -uo pipefail
 
+# A directory with a `.rea/` is a rea project root, except a plain subfolder
+# whose `.rea/` holds neither a policy nor a HALT: that is leftover or
+# per-user state, so root walks continue upward. A checkout (any `.git`
+# entry) always counts, as it does for the Node resolver: losing its policy
+# file must not hand it to the project around it.
+rea_is_project_root() {
+  [ -d "$1/.rea" ] || return 1
+  [ -e "$1/.rea/policy.yaml" ] || [ -L "$1/.rea/policy.yaml" ] \
+    || [ -e "$1/.rea/HALT" ] || [ -L "$1/.rea/HALT" ] \
+    || [ -e "$1/.git" ] || [ -L "$1/.git" ]
+}
+
 # Find the .rea/ directory by walking up from CLAUDE_PROJECT_DIR or cwd.
 # Falls back to CLAUDE_PROJECT_DIR or the current working directory when no
 # .rea/ ancestor is found (which is fine — check_halt will simply no-op).
 rea_root() {
   local dir="${CLAUDE_PROJECT_DIR:-$(pwd)}"
   while [[ "$dir" != "/" ]]; do
-    if [[ -d "$dir/.rea" ]]; then
+    if rea_is_project_root "$dir"; then
       printf '%s' "$dir"
       return 0
     fi

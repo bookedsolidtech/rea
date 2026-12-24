@@ -26,9 +26,10 @@
 # the store from a subdir or a sibling worktree path bypassed the shim.
 #
 # Portable to bash 3.2 / macOS: no GNU `realpath`/`readlink -f` — a
-# `cd && pwd -P` + single-level `readlink` resolver, base as a parameter. When
-# jq is absent (cannot isolate file_path/cwd) the shim FAILS OPEN toward
-# forwarding so an alias/relative path is never silently missed.
+# `cd && pwd -P` + single-level `readlink` resolver, base as a parameter.
+# Without jq the payload is parsed with python3, then node. When none of them
+# can isolate file_path/cwd every edit counts as relevant, so an alias or
+# relative path is never silently missed.
 
 set -uo pipefail
 
@@ -90,10 +91,10 @@ shim_is_relevant() {
     # resolved against the right base.
     cwd=$(printf '%s' "$INPUT" | jq -r '(.cwd // "")' 2>/dev/null || true)
   else
-    # No jq to isolate file_path — cannot rule out an alias / subdir-relative
-    # path to the store, so FAIL OPEN (forward) rather than miss it. The core
-    # is the authoritative, fail-open gate.
-    return 0
+    # Unparseable: cannot rule out an alias / subdir-relative path to the
+    # store, so treat the edit as relevant rather than miss it.
+    fp=$(_shim_payload_string tool_input.file_path tool_input.notebook_path 2>/dev/null) || return 0
+    cwd=$(_shim_payload_string cwd 2>/dev/null) || return 0
   fi
   [ -n "$fp" ] || return 1
   # Fast path: file_path literally names the store.

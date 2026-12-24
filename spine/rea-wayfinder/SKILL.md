@@ -1,25 +1,20 @@
 ---
-name: wayfinder
-description: "ALIGN for fuzzy or large work. Orchestrate over grilling sessions: chart a map of decision-tickets (resolved by a decision) vs implementation-tickets (resolved by code), fan out research sub-agents, run throwaway prototype tickets, and schedule new tickets mid-session. Degrades to a single grill when the work turns out small."
+name: rea-wayfinder
+description: "ALIGN for fuzzy or large work. Orchestrate over grilling sessions: chart a map of decision-tickets (resolved by a decision) vs implementation-tickets (resolved by code), fan out research sub-agents, run throwaway prototype tickets, and schedule new tickets mid-session. Degrades to a single rea-grill when the work turns out small."
 argument-hint: "<the fuzzy idea or large effort>"
 allowed-tools:
-  - Read
-  - Write
-  - Agent
   - Bash(rea tasks:*)
-  - Bash(git status:*)
-  - Bash(git log:*)
 ---
 
-# wayfinder — Chart the Way Through Fuzzy Work
+# rea-wayfinder — Chart the Way Through Fuzzy Work
 
-`wayfinder` is `grill` on steroids: the alignment front-end for work that is too big or too uncertain for a single interview. Where `grill` resolves a known-shaped task, `wayfinder` **orchestrates over many grilling sessions** to find the way through an idea whose shape is not yet known — a new book concept, a new campaign, a schema split, a migration that spans sessions.
+`rea-wayfinder` is `rea-grill` on steroids: the alignment front-end for work that is too big or too uncertain for a single interview. Where `rea-grill` resolves a known-shaped task, `rea-wayfinder` **orchestrates over many grilling sessions** to find the way through an idea whose shape is not yet known — a new book concept, a new campaign, a schema split, a migration that spans sessions.
 
-It is still an *align* stage. It produces a resolved decision map and a set of crisp tickets that feed `to-spec`. It does not write production code (though it may write throwaway prototypes to answer a question).
+It is still an *align* stage. It produces a resolved decision map and a set of crisp tickets that feed `rea-to-spec`. It does not write production code (though it may write throwaway prototypes to answer a question).
 
 ## The degrade rule (read this first)
 
-If, once you start charting, the work turns out to be small — one context window, few open decisions — **stop orchestrating and degrade to a single `grill`.** Do not build a map for a task that fits one interview. Wayfinder's whole value is proportional to uncertainty; spend it only where uncertainty is real.
+If, once you start charting, the work turns out to be small — one context window, few open decisions — **stop orchestrating and degrade to a single `rea-grill`.** Do not build a map for a task that fits one interview. Wayfinder's whole value is proportional to uncertainty; spend it only where uncertainty is real.
 
 ## The map
 
@@ -56,7 +51,7 @@ When you spot work you cannot tackle right now — an adjacent decision, a follo
 
 You are done when every decision-ticket is resolved and the implementation-tickets form a coherent, dependency-ordered set. Then:
 
-- **Normal work** → `to-spec` compresses the resolved map into one durable spec, then `to-tickets` finalizes the sliced units.
+- **Normal work** → `rea-to-spec` compresses the resolved map into one durable spec, then `rea-to-tickets` finalizes the sliced units.
 - **Policy-gated / HITL / governance work** → the spine **halts at the spec** for human ratification. Do not auto-advance into implement.
 
 ## Boundaries (skills orchestrate, hooks gate)

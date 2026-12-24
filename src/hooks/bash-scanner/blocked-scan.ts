@@ -21,10 +21,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { allowVerdict, blockVerdict, type DetectedForm, type Verdict } from './verdict.js';
+import type { RuleRoot } from './command-cwd.js';
 import type { DetectedWrite } from './walker.js';
 
 export interface BlockedScanContext {
   reaRoot: string;
+  /**
+   * Absolute directory the command runs in, when that is outside `reaRoot`.
+   * The command must then ALSO pass `checkCommandFrom`; the normal scan is
+   * unchanged. Absent for every ordinary call.
+   */
+  commandCwd?: string;
   /**
    * 0.54.0 worktree state: the COMMON (primary-checkout) root. An
    * absolute or symlinked target outside the local worktree root that
@@ -483,10 +490,37 @@ function buildBlockReason(args: {
   ].join('\n');
 }
 
+/** The blocked_paths policy per root, for `checkCommandFrom`. */
+export function blockedRuleRoots(ctx: BlockedScanContext): RuleRoot[] {
+  return [ctx.reaRoot, ctx.commonRoot, ...(ctx.siblingRoots ?? [])].flatMap((dir) => {
+    if (dir === undefined) return [];
+    const own = dir === ctx.reaRoot ? [] : (ctx.blockedPathsForRoot?.(dir) ?? []);
+    const entries = [...ctx.blockedPaths, ...own];
+    return [{ dir, match: (rel) => matchBlockedEntry(rel, entries, { forceDirSemantics: true }) }];
+  });
+}
+
+/**
+ * A match on a policy entry is reported ahead of a target that could not be
+ * resolved, whatever their order in the command: the task-store gate acts on
+ * the entry and ignores the rest.
+ */
 export function scanForBlockedViolations(
   ctx: BlockedScanContext,
   detections: readonly DetectedWrite[],
 ): Verdict {
+  const first = scanInOrder(ctx, detections);
+  if (first.hit_pattern?.startsWith('(') !== true) return first;
+  for (const d of detections) {
+    const verdict = scanInOrder(ctx, [d]);
+    if (verdict.verdict === 'block' && verdict.hit_pattern?.startsWith('(') !== true) {
+      return verdict;
+    }
+  }
+  return first;
+}
+
+function scanInOrder(ctx: BlockedScanContext, detections: readonly DetectedWrite[]): Verdict {
   // Round-12 P1: the empty-caller-list early exit only applies when no
   // CROSS root could contribute its own blocked_paths — a worktree with
   // `blocked_paths: []` must still refuse writes into a sibling whose

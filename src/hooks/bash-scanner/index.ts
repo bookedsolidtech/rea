@@ -15,8 +15,17 @@
 
 import { parseBashCommand } from './parser.js';
 import { walkForWrites } from './walker.js';
-import { scanForProtectedViolations, type ProtectedScanContext } from './protected-scan.js';
-import { scanForBlockedViolations, type BlockedScanContext } from './blocked-scan.js';
+import { checkCommandFrom } from './command-cwd.js';
+import {
+  protectedRuleRoots,
+  scanForProtectedViolations,
+  type ProtectedScanContext,
+} from './protected-scan.js';
+import {
+  blockedRuleRoots,
+  scanForBlockedViolations,
+  type BlockedScanContext,
+} from './blocked-scan.js';
 import { buildParseFailureVerdict } from './parse-fail-closed.js';
 import type { Verdict } from './verdict.js';
 
@@ -45,6 +54,11 @@ export function runProtectedScan(ctx: ProtectedScanContext, cmd: string): Verdic
     return buildParseFailureVerdict({ parserMessage: parsed.error, originalCommand: cmd });
   }
   const detections = walkForWrites(parsed.file);
+  if (ctx.commandCwd !== undefined) {
+    const roots = protectedRuleRoots(ctx);
+    const refusal = checkCommandFrom(ctx.commandCwd, parsed.file, cmd, detections, roots);
+    if (refusal !== null) return refusal;
+  }
   return scanForProtectedViolations(ctx, detections);
 }
 
@@ -74,5 +88,10 @@ export function runBlockedScan(ctx: BlockedScanContext, cmd: string): Verdict {
     return buildParseFailureVerdict({ parserMessage: parsed.error, originalCommand: cmd });
   }
   const detections = walkForWrites(parsed.file);
+  if (ctx.commandCwd !== undefined) {
+    const roots = blockedRuleRoots(ctx);
+    const refusal = checkCommandFrom(ctx.commandCwd, parsed.file, cmd, detections, roots);
+    if (refusal !== null) return refusal;
+  }
   return scanForBlockedViolations(ctx, detections);
 }

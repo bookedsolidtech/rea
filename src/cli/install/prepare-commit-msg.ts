@@ -27,6 +27,7 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { PKG_ROOT, warn } from '../utils.js';
+import { describeMissingGitRepo } from './git-repo.js';
 import { isHusky9Stub, resolveHusky9StubTarget } from './pre-push.js';
 
 const execFileAsync = promisify(execFile);
@@ -154,6 +155,16 @@ async function writeExecutable(src: string, dst: string): Promise<void> {
   await fsPromises.chmod(dst, 0o755);
 }
 
+export interface PrepareCommitMsgInstallOptions {
+  /** Resolve and report the paths a real run would write, but write nothing. */
+  dryRun?: boolean;
+  /**
+   * Paths the caller decided to keep. The markers only say rea wrote the first
+   * lines; an operator may have edited the body below them.
+   */
+  isKept?: (hookPath: string) => boolean;
+}
+
 /**
  * Install the prepare-commit-msg hook into the consumer project at
  * `targetDir`. Refuses to stomp foreign hooks; refreshes rea-managed
@@ -168,6 +179,7 @@ async function writeExecutable(src: string, dst: string): Promise<void> {
  */
 export async function installPrepareCommitMsgHook(
   targetDir: string,
+  options: PrepareCommitMsgInstallOptions = {},
 ): Promise<PrepareCommitMsgInstallResult> {
   const result: PrepareCommitMsgInstallResult = { warnings: [] };
   const src = sourceHookPath();
@@ -176,9 +188,9 @@ export async function installPrepareCommitMsgHook(
     return result;
   }
 
-  const gitDir = path.join(targetDir, '.git');
-  if (!fs.existsSync(gitDir)) {
-    result.warnings.push('.git/ not found — skipping prepare-commit-msg install (not a git repo?)');
+  const notARepo = describeMissingGitRepo(targetDir);
+  if (notARepo !== null) {
+    result.warnings.push(`prepare-commit-msg hook not installed: ${notARepo}`);
     return result;
   }
 
@@ -206,7 +218,7 @@ export async function installPrepareCommitMsgHook(
       const resolved = stdout.trim();
       hooksDir = path.isAbsolute(resolved) ? resolved : path.join(targetDir, resolved);
     } catch {
-      hooksDir = path.join(gitDir, 'hooks');
+      hooksDir = path.join(targetDir, '.git', 'hooks');
     }
   }
 
@@ -219,8 +231,8 @@ export async function installPrepareCommitMsgHook(
         `fragment under .husky/prepare-commit-msg.d/ (not yet supported in 0.30.0).`,
     );
     result.skippedForeign = true;
-  } else {
-    await writeExecutable(src, gitHookPath);
+  } else if (options.isKept?.(gitHookPath) !== true) {
+    if (options.dryRun !== true) await writeExecutable(src, gitHookPath);
     result.gitHook = gitHookPath;
     if (gitClassification.kind === 'rea-managed') {
       result.refreshed = true;
@@ -237,14 +249,14 @@ export async function installPrepareCommitMsgHook(
           `(${huskyClassification.reason}) — leaving alone.`,
       );
       result.skippedForeign = true;
-    } else {
-      await writeExecutable(src, huskyHookPath);
+    } else if (options.isKept?.(huskyHookPath) !== true) {
+      if (options.dryRun !== true) await writeExecutable(src, huskyHookPath);
       result.huskyHook = huskyHookPath;
       if (huskyClassification.kind === 'rea-managed' && result.refreshed !== true) {
         result.refreshed = true;
       }
     }
-  } else {
+  } else if (options.dryRun !== true) {
     warn(
       'no .husky/ directory — skipped husky prepare-commit-msg copy ' +
         '(git-hooks copy is sufficient)',

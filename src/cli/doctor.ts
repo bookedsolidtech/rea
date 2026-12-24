@@ -25,8 +25,11 @@ import {
 } from './install/canonical.js';
 import { buildFragment } from './install/claude-md.js';
 import { canonicalSettingsSubsetHash, defaultDesiredHooks } from './install/settings-merge.js';
+import { describeMissingGitRepo, isGitRepoRoot } from './install/git-repo.js';
 import { manifestExists, readManifest } from './install/manifest-io.js';
+import { MANIFEST_RELPATH, parseManifest } from './install/manifest-schema.js';
 import { sha256OfBuffer, sha256OfFile } from './install/sha.js';
+import { describeSkillLink, findSkillLinks, linkedSkillFiles } from './install/skill-links.js';
 import { DELEGATION_SIGNAL_TOOL_NAME } from '../audit/delegation-event.js';
 import { computeHash } from '../audit/fs.js';
 import {
@@ -327,8 +330,8 @@ function checkHooksInstalled(baseDir: string): CheckResult {
 }
 
 /**
- * List the packaged spine payload (`PKG_ROOT/spine/*.md`). The spine ships
- * as flat markdown, so a single non-recursive read is sufficient. Returns
+ * List the packaged spine payload as sorted POSIX paths relative to
+ * `PKG_ROOT/spine` (`rea-grill/SKILL.md`, …, `rea/README.md`). Returns
  * `null` when the payload directory is unreadable (a broken/partial rea
  * install — the caller renders an `info` line rather than a false failure).
  */
@@ -336,8 +339,9 @@ function readSpinePayloadFiles(): string[] | null {
   const payloadDir = path.join(PKG_ROOT, 'spine');
   try {
     return fs
-      .readdirSync(payloadDir)
-      .filter((name) => name.endsWith('.md'))
+      .readdirSync(payloadDir, { recursive: true, encoding: 'utf8' })
+      .filter((rel) => rel.endsWith('.md'))
+      .map((rel) => rel.split(path.sep).join('/'))
       .sort();
   } catch {
     return null;
@@ -345,29 +349,79 @@ function readSpinePayloadFiles(): string[] | null {
 }
 
 /**
+ * Skill files rea shipped before the `<name>/SKILL.md` layout. Claude Code
+ * never loaded them. `rea upgrade --yes` keeps them, and `rea init` drops
+ * them from the manifest, so doctor looks for them by name.
+ */
+const RETIRED_FLAT_SPINE_FILES: readonly string[] = [
+  'code-review',
+  'grill',
+  'implement',
+  'to-spec',
+  'to-tickets',
+  'wayfinder',
+].map((skill) => `.claude/skills/rea/${skill}.md`);
+
+/** Manifest SHA by path; empty when the manifest is absent or unreadable. */
+function manifestShaByPath(baseDir: string): Map<string, string> {
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(path.join(baseDir, MANIFEST_RELPATH), 'utf8'));
+    return new Map(parseManifest(raw).files.map((e) => [e.path, e.sha256]));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Name leftover flat skill files. Only a file that still matches what rea
+ * recorded installing is called safe to delete: any other may hold edits.
+ */
+function describeSpineLeftovers(baseDir: string, recorded: Map<string, string>): string {
+  const linked = linkedSkillFiles(findSkillLinks(baseDir, RETIRED_FLAT_SPINE_FILES));
+  const untouched: string[] = [];
+  const unknown: string[] = [];
+  for (const rel of RETIRED_FLAT_SPINE_FILES) {
+    if (linked.has(rel)) continue;
+    const abs = path.join(baseDir, rel);
+    if (!fs.existsSync(abs)) continue;
+    let sha: string | null = null;
+    try {
+      sha = sha256OfBuffer(fs.readFileSync(abs));
+    } catch {
+      /* unreadable: cannot vouch for it */
+    }
+    (sha !== null && sha === recorded.get(rel) ? untouched : unknown).push(rel);
+  }
+  let note = '';
+  if (untouched.length > 0) note += `; no longer used, safe to delete: ${untouched.join(', ')}`;
+  if (unknown.length > 0) {
+    note +=
+      `; no longer loaded, but may hold local edits — copy out anything you want to keep ` +
+      `before deleting: ${unknown.join(', ')}`;
+  }
+  return note;
+}
+
+/**
  * Spine (process-spine skills) install + drift check.
  *
- * The spine payload (`spine/*.md` → `.claude/skills/rea/`) ships with every
- * `rea init`/`rea upgrade`, version-pinned to the rea release. This mirrors
- * `checkAgentsPresent`/`checkHooksInstalled` for the skills payload and adds
- * the drift dimension the spec (§4) requires: it reports when an installed
- * spine file diverges from the release payload — the refuse-and-report
- * surface for locally-modified spine files (`rea upgrade` never silently
- * overwrites them; it prompts keep/overwrite, and `--yes` keeps).
+ * Claude Code loads a project skill only from `.claude/skills/<name>/SKILL.md`,
+ * so this verifies that exact layout for every skill rea ships: the file is
+ * there, its frontmatter `name` matches its directory (`name` sets the slash
+ * command), and it matches the release payload. `.claude/skills/` is shared
+ * with the operator's skills, so only rea's own files are ever inspected.
  *
- * Statuses are ADVISORY — never a hard fail — so a fresh install and an
- * upgrade-lagged (pre-spine) install both keep `rea doctor` green; the
- * actionable signal is a warn row naming the inspected path + `rea upgrade`.
- * Every branch names the path inspected and a concrete next step.
+ * Statuses are ADVISORY — never a hard fail:
  *
  *   - info  — payload dir unreadable (broken rea install; nothing to compare).
- *   - warn  — `.claude/skills/rea/` absent (pre-spine install — run `rea upgrade`).
- *   - warn  — one+ payload files missing on disk (partial install).
- *   - warn  — one+ installed files drift from the release payload
- *             (locally modified — `rea upgrade` restores canonical, or keep
- *             your edits).
- *   - pass  — every payload file present and byte-identical to the pinned
- *             release payload.
+ *   - warn  — one+ skill files sit behind a symlink, which rea never follows.
+ *   - warn  — one+ payload files missing (not installed, or the older flat
+ *             layout) — run `rea upgrade`.
+ *   - warn  — one+ skills whose `name` does not match their directory.
+ *   - warn  — one+ files differ from the release payload.
+ *   - pass  — every payload file present and byte-identical.
+ *
+ * Leftover flat files are harmless: they are named, but do not change status.
  */
 export function checkSpineInstalled(baseDir: string): CheckResult {
   const label = 'spine skills installed';
@@ -380,57 +434,62 @@ export function checkSpineInstalled(baseDir: string): CheckResult {
       detail: `spine payload not found at ${path.join(PKG_ROOT, 'spine')} — cannot verify skills install`,
     };
   }
-  const skillsDir = path.join(baseDir, '.claude', 'skills', 'rea');
-  if (!fs.existsSync(skillsDir)) {
-    return {
-      label,
-      status: 'warn',
-      detail:
-        `not installed (expected at ${skillsDir}) — run \`rea upgrade\` to install the ` +
-        `process spine (${payload.length} skills, rea v${version})`,
-    };
-  }
-  const payloadDir = path.join(PKG_ROOT, 'spine');
+  const skillsDir = path.join(baseDir, '.claude', 'skills');
   const missing: string[] = [];
+  const misnamed: string[] = [];
   const drifted: string[] = [];
-  for (const name of payload) {
-    const installed = path.join(skillsDir, name);
-    if (!fs.existsSync(installed)) {
-      missing.push(name);
+  const recorded = manifestShaByPath(baseDir);
+  const links = findSkillLinks(baseDir, [
+    ...payload.map((rel) => `.claude/skills/${rel}`),
+    ...recorded.keys(),
+  ]);
+  const linked = linkedSkillFiles(links);
+  for (const rel of payload) {
+    if (linked.has(`.claude/skills/${rel}`)) continue;
+    let installed: Buffer;
+    try {
+      installed = fs.readFileSync(path.join(skillsDir, rel));
+    } catch {
+      missing.push(rel); // absent or unreadable — Claude Code cannot load it either
       continue;
     }
-    try {
-      const a = fs.readFileSync(installed);
-      const b = fs.readFileSync(path.join(payloadDir, name));
-      if (!a.equals(b)) drifted.push(name);
-    } catch {
-      // Unreadable installed file — treat as the partial-install shape.
-      missing.push(name);
+    if (installed.equals(fs.readFileSync(path.join(PKG_ROOT, 'spine', rel)))) continue;
+    const name = extractFrontMatterScalar(installed.toString('utf8'), 'name');
+    if (path.posix.basename(rel) === 'SKILL.md' && name !== path.posix.dirname(rel)) {
+      misnamed.push(`${rel} (name: ${name ?? 'none'})`);
+    } else {
+      drifted.push(rel);
     }
   }
+  const leftoverNote = describeSpineLeftovers(baseDir, recorded);
+  const problems = links.map(describeSkillLink);
   if (missing.length > 0) {
-    return {
-      label,
-      status: 'warn',
-      detail:
-        `${missing.length} spine file(s) missing at ${skillsDir}: ${missing.join(', ')} — ` +
+    problems.push(
+      `${missing.length} spine file(s) missing at ${skillsDir}: ${missing.join(', ')} — ` +
         `run \`rea upgrade\` to install the rea v${version} spine payload`,
-    };
+    );
+  }
+  if (misnamed.length > 0) {
+    problems.push(
+      `${misnamed.length} skill(s) at ${skillsDir} whose \`name\` does not match the directory: ` +
+        `${misnamed.join(', ')} — \`rea upgrade --force\` restores the shipped version`,
+    );
   }
   if (drifted.length > 0) {
-    return {
-      label,
-      status: 'warn',
-      detail:
-        `${drifted.length} spine file(s) locally modified at ${skillsDir}: ${drifted.join(', ')} — ` +
-        `\`rea upgrade\` restores the rea v${version} canonical (kept by default under --yes; ` +
-        `overwrite to discard your edits)`,
-    };
+    problems.push(
+      `${drifted.length} spine file(s) locally modified at ${skillsDir}: ${drifted.join(', ')} — ` +
+        `\`rea upgrade\` updates files you have not edited and keeps ones you have; ` +
+        `\`rea upgrade --force\` replaces them`,
+    );
   }
+  if (problems.length > 0) {
+    return { label, status: 'warn', detail: problems.join('; ') + leftoverNote };
+  }
+  const skillCount = payload.filter((rel) => rel.endsWith('/SKILL.md')).length;
   return {
     label,
     status: 'pass',
-    detail: `${payload.length} spine skills present (rea v${version}, pinned)`,
+    detail: `${skillCount} spine skills present (rea v${version}, pinned)${leftoverNote}`,
   };
 }
 
@@ -445,14 +504,11 @@ export function checkSpineInstalled(baseDir: string): CheckResult {
  *
  * When either cap is exceeded it warns and flags the quarterly prune ritual.
  *
- * Counting: a "user-invoked skill" is any `.md` file — under the shared
- * `.claude/skills/` root (user skills), the rea-owned `.claude/skills/rea/`
- * subdir (the process spine), and `.claude/commands/` (all are
- * `/name`-invocable) — that carries a `description:` field in its YAML
- * front-matter. The two skills dirs are read non-recursively, so the
- * `rea/` subdir is not double-counted from the bare-root read. Files
- * without front-matter (e.g. the spine `README.md` index) are not skills
- * and are not counted.
+ * Counting: what Claude Code loads as a `/name` — `.claude/skills/<name>/SKILL.md`
+ * (the operator's and rea's alike) and `.claude/commands/*.md` — when it
+ * carries a `description:` in its YAML front-matter. A skill and a command of
+ * the same name are one entry, because the skill takes precedence. Other files
+ * under `.claude/skills/` do not load and are not counted.
  *
  * Token estimate: `ceil(totalDescriptionChars / 4)` — the standard
  * ~4-chars-per-token heuristic. Documented here and in the emitted detail
@@ -463,32 +519,29 @@ export function checkTokenEconomy(baseDir: string): CheckResult {
   const label = 'skill token-economy budget (advisory)';
   const SKILL_CAP = 15;
   const TOKEN_CAP = 1000;
-  const dirs = [
-    path.join(baseDir, '.claude', 'skills'),
-    path.join(baseDir, '.claude', 'skills', 'rea'),
-    path.join(baseDir, '.claude', 'commands'),
-  ];
+  const skillsDir = path.join(baseDir, '.claude', 'skills');
+  const commandsDir = path.join(baseDir, '.claude', 'commands');
+  const sources = new Map<string, string>();
+  for (const file of listDir(commandsDir)) {
+    if (file.endsWith('.md')) sources.set(file.slice(0, -3), path.join(commandsDir, file));
+  }
+  for (const name of listDir(skillsDir)) {
+    const skillFile = path.join(skillsDir, name, 'SKILL.md');
+    if (fs.existsSync(skillFile)) sources.set(name, skillFile);
+  }
   let skillCount = 0;
   let descriptionChars = 0;
-  for (const dir of dirs) {
-    let entries: string[];
+  for (const file of sources.values()) {
+    let content: string;
     try {
-      entries = fs.readdirSync(dir).filter((n) => n.endsWith('.md'));
+      content = fs.readFileSync(file, 'utf8');
     } catch {
-      continue; // dir absent — nothing to count from this source
+      continue;
     }
-    for (const name of entries) {
-      let content: string;
-      try {
-        content = fs.readFileSync(path.join(dir, name), 'utf8');
-      } catch {
-        continue;
-      }
-      const description = extractFrontMatterDescription(content);
-      if (description === null) continue; // not a skill (no description)
-      skillCount += 1;
-      descriptionChars += description.length;
-    }
+    const description = extractFrontMatterScalar(content, 'description');
+    if (description === null) continue; // no description — not budgeted
+    skillCount += 1;
+    descriptionChars += description.length;
   }
   const tokenEstimate = Math.ceil(descriptionChars / 4);
   const overSkills = skillCount > SKILL_CAP;
@@ -515,21 +568,28 @@ export function checkTokenEconomy(baseDir: string): CheckResult {
   };
 }
 
+/** Directory entries, or none when the directory is absent or unreadable. */
+function listDir(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Extract the `description:` scalar from a markdown file's leading YAML
- * front-matter block. Returns the trimmed value (surrounding quotes
- * stripped) or `null` when the file has no front-matter or no
- * `description:` key. Intentionally simple — a single-line scalar reader,
- * sufficient for the house command-doc convention (`name` + `description`
- * front-matter). Used by the token-economy lint to identify user-invoked
- * skills and measure their description budget.
+ * Extract a top-level scalar from a markdown file's leading YAML front-matter
+ * block. Returns the trimmed value (surrounding quotes stripped) or `null`
+ * when the file has no front-matter or no such key. Intentionally simple — a
+ * single-line scalar reader, sufficient for the house command-doc convention
+ * (`name` + `description` front-matter).
  */
-function extractFrontMatterDescription(content: string): string | null {
+function extractFrontMatterScalar(content: string, key: 'name' | 'description'): string | null {
   if (!content.startsWith('---')) return null;
   const closeIdx = content.indexOf('\n---', 3);
   if (closeIdx < 0) return null;
   const frontMatter = content.slice(3, closeIdx);
-  const match = /^description:[ \t]*(.*)$/m.exec(frontMatter);
+  const match = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(frontMatter);
   if (match === null) return null;
   let value = (match[1] ?? '').trim();
   if (
@@ -997,7 +1057,8 @@ function checkSettingsJson(baseDir: string): CheckResult {
  * Detect whether `baseDir` is a git repository. Returns true for the three
  * shapes git itself accepts:
  *
- *   1. `.git/` is a directory (vanilla repo).
+ *   1. `.git/` is a directory git would accept (vanilla repo): valid HEAD,
+ *      `objects/` and `refs/`. A `.git/` holding only `hooks/` is not a repo.
  *   2. `.git` is a file with `gitdir: <path>` (linked worktree, submodule).
  *      The target gitdir is resolved and must exist on disk — a stale or
  *      orphaned gitlink (submodule whose parent moved, worktree whose main
@@ -1020,39 +1081,7 @@ function checkSettingsJson(baseDir: string): CheckResult {
  * NOT a trust boundary. Do not key security decisions on the return value.
  */
 export function isGitRepo(baseDir: string): boolean {
-  const dotGit = path.join(baseDir, '.git');
-  let stat: fs.Stats;
-  try {
-    // statSync follows symlinks, so a `.git` symlink to a real gitdir is
-    // treated like the real thing; a dangling symlink throws ENOENT and
-    // falls into the catch → false.
-    stat = fs.statSync(dotGit);
-  } catch {
-    return false;
-  }
-  if (stat.isDirectory()) return true;
-  if (!stat.isFile()) return false;
-  // Gitlink file: `gitdir: <absolute-or-relative-path>`. Read and verify
-  // the target resolves. If the target is missing, git itself would fail
-  // in this directory, so we treat it as non-git.
-  let content: string;
-  try {
-    content = fs.readFileSync(dotGit, 'utf8');
-  } catch {
-    return false;
-  }
-  // `\s*$` on the old shape was inert (greedy `.+` consumed trailing spaces
-  // and `\s ⊂ .`) — the `.trim()` below did all the work. Tighten to
-  // `(\S.*?)` with an explicit trailing-space class so the captured group
-  // starts at the first non-whitespace char and stops before trailing
-  // whitespace. Still handles CRLF, leading tabs, and path-internal spaces.
-  const match = /^gitdir:\s*(\S.*?)[ \t]*\r?$/m.exec(content);
-  const rawTarget = match?.[1];
-  if (rawTarget === undefined) return false;
-  const targetPath = rawTarget;
-  if (targetPath.length === 0) return false;
-  const resolved = path.isAbsolute(targetPath) ? targetPath : path.join(baseDir, targetPath);
-  return fs.existsSync(resolved);
+  return isGitRepoRoot(baseDir);
 }
 
 /**
@@ -3983,15 +4012,15 @@ export function collectChecks(
     checkAgentsPresent(baseDir),
     checkHooksInstalled(baseDir),
     // Spine distribution (spec §4): the process-spine skills payload
-    // (`spine/*.md` → `.claude/skills/rea/`), version-pinned to the rea
+    // (`spine/` → `.claude/skills/`), version-pinned to the rea
     // release. Advisory (warn on absence/drift, never a hard fail) so a
     // fresh install passes and an upgrade-lagged install is nudged, not
     // reddened. Reports drift = the refuse-and-report surface for
     // locally-modified spine files.
     checkSpineInstalled(baseDir),
     // D5 token-economy lint — ADVISORY ONLY (warn/info, never fail).
-    // Counts user-invoked skills across .claude/skills, .claude/skills/rea
-    // (the process spine), and .claude/commands and flags the ratified
+    // Counts user-invoked skills across .claude/skills/<name>/SKILL.md
+    // (the process spine included) and .claude/commands and flags the ratified
     // budget (≤15 skills, ≤1000 description tokens).
     checkTokenEconomy(baseDir),
     checkWorktreeTopology(baseDir),
@@ -4073,7 +4102,7 @@ export function collectChecks(
     checks.push({
       label: 'git hooks',
       status: 'info',
-      detail: 'no `.git/` at baseDir — commit-msg / pre-push checks skipped (not a git repo)',
+      detail: `${describeMissingGitRepo(baseDir) ?? 'not a git repo'} — commit-msg / pre-push checks skipped`,
     });
   }
 
@@ -4140,7 +4169,8 @@ export interface DriftRow {
     | 'drifted-from-manifest'
     | 'missing'
     | 'untracked'
-    | 'removed-upstream';
+    | 'removed-upstream'
+    | 'symlink';
   detail?: string;
 }
 
@@ -4187,8 +4217,16 @@ export async function collectDriftReport(baseDir: string): Promise<DriftReport> 
   const canonical = await enumerateCanonicalFiles();
   const canonicalByPath = new Map(canonical.map((c) => [c.destRelPath, c]));
 
+  // One row per symlink; the skill files behind it are never read.
+  const links = findSkillLinks(baseDir, [...canonicalByPath.keys(), ...manifestByPath.keys()]);
+  const linked = linkedSkillFiles(links);
+  for (const link of links) {
+    rows.push({ path: link.path, status: 'symlink', detail: describeSkillLink(link) });
+  }
+
   // Canonical files: compare on-disk against canonical + manifest.
   for (const c of canonical) {
+    if (linked.has(c.destRelPath)) continue;
     const abs = path.join(baseDir, c.destRelPath);
     if (!fs.existsSync(abs)) {
       rows.push({
@@ -4216,7 +4254,8 @@ export async function collectDriftReport(baseDir: string): Promise<DriftReport> 
     rows.push({
       path: c.destRelPath,
       status: 'drifted-from-manifest',
-      detail: 'file modified locally since install',
+      detail:
+        'local version is not what rea installed — `rea upgrade` keeps it, `rea upgrade --force` replaces it',
     });
   }
 
@@ -4224,7 +4263,7 @@ export async function collectDriftReport(baseDir: string): Promise<DriftReport> 
   // synthetic entries handled below.
   for (const entry of manifest.files) {
     if (entry.path === CLAUDE_MD_MANIFEST_PATH || entry.path === SETTINGS_MANIFEST_PATH) continue;
-    if (!canonicalByPath.has(entry.path)) {
+    if (!canonicalByPath.has(entry.path) && !linked.has(entry.path)) {
       rows.push({
         path: entry.path,
         status: 'removed-upstream',

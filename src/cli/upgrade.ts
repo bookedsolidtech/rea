@@ -15,12 +15,16 @@
  *   - REMOVED-UPSTREAM (in manifest, no longer canonical) → prompt to delete.
  *     Non-interactive defaults to SKIP; `--force` deletes.
  *
- * After processing, the manifest is rewritten with fresh SHAs + `upgraded_at`.
+ * After processing, the manifest is rewritten + `upgraded_at`. A manifest SHA
+ * always names bytes rea shipped, never a kept file's own bytes: recording
+ * those would make the next run read the file as UNMODIFIED and overwrite it.
+ * See `baselineSha` in `install/manifest-schema.ts`.
  *
- * Bootstrap path: if no manifest is found, we record current on-disk SHAs
- * as the baseline and mark `bootstrap: true`. This gives pre-G12 installs a
- * manifest without pretending we know what was originally shipped. The NEXT
- * `rea upgrade` compares against canonical normally.
+ * Bootstrap path: if no manifest is found, every file that differs from
+ * canonical is DRIFTED, because we cannot tell an old rea file from a local
+ * edit. It is kept, and stays DRIFTED on later runs until the operator
+ * reconciles it (`--force` or `--interactive`). The manifest gets
+ * `bootstrap: true`.
  *
  * Dogfood caveat: running `rea upgrade` on this repo via a Claude Code
  * session will be blocked by `settings-protection.sh` (`.claude/hooks/*`,
@@ -76,9 +80,11 @@ import { installPrePushFallback } from './install/pre-push.js';
 import { checkUpgradeBlockingPin, selfPinRea } from './install/self-pin.js';
 import { GLOBAL_CLI_INSTALL_HINT, isTrustedGlobalTierCheckout } from './doctor.js';
 import { stripLocalDepGuarded } from './migrate.js';
+import { describeMissingGitRepo } from './install/git-repo.js';
 import { manifestExists, readManifest, writeManifestAtomic } from './install/manifest-io.js';
-import { type InstallManifest, type ManifestEntry } from './install/manifest-schema.js';
-import { sha256OfBuffer, sha256OfFile } from './install/sha.js';
+import { baselineSha, type InstallManifest, type ManifestEntry } from './install/manifest-schema.js';
+import { realPathOrSelf, sha256OfBuffer, sha256OfFile } from './install/sha.js';
+import { describeSkillLink, findSkillLinks, linkedSkillFiles } from './install/skill-links.js';
 import { err, getPkgVersion, log, warn } from './utils.js';
 
 export interface UpgradeOptions {
@@ -360,10 +366,12 @@ async function promptRemovedDecision(
   return answer;
 }
 
+/** `linked` files are left out entirely, so they are neither touched nor recorded. */
 async function classifyFiles(
   resolvedRoot: string,
   canonicalFiles: CanonicalFile[],
   manifest: InstallManifest | null,
+  linked: ReadonlySet<string>,
 ): Promise<{ classifications: Classification[]; shaByPath: Map<string, string> }> {
   const manifestByPath = new Map<string, ManifestEntry>();
   if (manifest !== null) {
@@ -377,6 +385,7 @@ async function classifyFiles(
   const shaByPath = new Map<string, string>();
 
   for (const canonical of canonicalFiles) {
+    if (linked.has(canonical.destRelPath)) continue;
     const canonicalSha = await sha256OfFile(canonical.sourceAbsPath);
     shaByPath.set(canonical.destRelPath, canonicalSha);
     const localSha = await readLocalSha(resolvedRoot, canonical.destRelPath);
@@ -385,33 +394,15 @@ async function classifyFiles(
       classifications.push({ kind: 'new', canonical, canonicalSha });
       continue;
     }
-    if (entry === undefined) {
-      // File exists locally but not in manifest — treat as drift against
-      // canonical (bootstrap-equivalent for this single file).
-      if (localSha === canonicalSha) {
-        classifications.push({
-          kind: 'unmodified',
-          canonical,
-          canonicalSha,
-          localSha,
-          entry: { path: canonical.destRelPath, sha256: canonicalSha, source: canonical.source },
-        });
-      } else {
-        classifications.push({
-          kind: 'drifted',
-          canonical,
-          canonicalSha,
-          localSha,
-          entry: { path: canonical.destRelPath, sha256: localSha, source: canonical.source },
-        });
-      }
-      continue;
-    }
-    if (localSha === entry.sha256) {
-      classifications.push({ kind: 'unmodified', canonical, canonicalSha, localSha, entry });
-    } else {
-      classifications.push({ kind: 'drifted', canonical, canonicalSha, localSha, entry });
-    }
+    const baseline: ManifestEntry = {
+      path: canonical.destRelPath,
+      sha256: baselineSha({ localSha, canonicalSha, prior: entry }),
+      source: canonical.source,
+    };
+    // Local bytes equal to canonical need no write, whatever the manifest
+    // says. Otherwise only a match with bytes rea recorded is UNMODIFIED.
+    const kind = localSha === baseline.sha256 ? 'unmodified' : 'drifted';
+    classifications.push({ kind, canonical, canonicalSha, localSha, entry: baseline });
   }
 
   // Removed-upstream: in manifest but not in canonical set.
@@ -420,7 +411,7 @@ async function classifyFiles(
       if (entry.path === CLAUDE_MD_MANIFEST_PATH || entry.path === SETTINGS_MANIFEST_PATH) {
         continue; // synthetic entries handled separately
       }
-      if (!canonicalByPath.has(entry.path)) {
+      if (!canonicalByPath.has(entry.path) && !linked.has(entry.path)) {
         // P1 data-loss fix: compare on-disk bytes to the manifest hash so the
         // apply loop can PRESERVE a hand-edited retired file instead of
         // auto-deleting the operator's edits. Absent on disk → not modified.
@@ -730,16 +721,28 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
   );
   console.log('');
 
-  const { classifications } = await classifyFiles(resolvedRoot, canonicalFiles, existingManifest);
+  const skillLinks = findSkillLinks(resolvedRoot, [
+    ...canonicalFiles.map((c) => c.destRelPath),
+    ...(existingManifest?.files.map((e) => e.path) ?? []),
+  ]);
+  const { classifications } = await classifyFiles(
+    resolvedRoot,
+    canonicalFiles,
+    existingManifest,
+    linkedSkillFiles(skillLinks),
+  );
   const counts = summarize(classifications);
   console.log(
     `  ${counts.new_} new, ${counts.unmodified} auto-update, ${counts.drifted} drifted, ${counts.removedUpstream} removed-upstream`,
   );
+  for (const link of skillLinks) warn(describeSkillLink(link));
   console.log('');
 
   const applied: Classification[] = [];
   const skipped: Classification[] = [];
   const errors: string[] = [];
+  /** Absolute paths of locally modified files this run keeps. */
+  const keptPaths = new Set<string>();
 
   const finalFileEntries: ManifestEntry[] = [];
 
@@ -767,11 +770,7 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
       if (c.canonicalSha === c.localSha) {
         // Already identical to canonical. Record the verified local SHA —
         // no write performed.
-        finalFileEntries.push({
-          path: c.canonical.destRelPath,
-          sha256: c.localSha,
-          source: c.canonical.source,
-        });
+        finalFileEntries.push(c.entry);
         continue;
       }
       // Consumer file matches the OLD manifest (untouched since last install) —
@@ -798,13 +797,12 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
       // 0.53.0 UX INVERSION: drifted = an operator hand-edited a rea-managed
       // file. DEFAULT = report + keep (never clobber operator edits), NO
       // prompt. `--force` overwrites. `--interactive` restores the per-file
-      // keep/overwrite prompt. `--dry-run` previews as keep.
+      // keep/overwrite prompt. `--dry-run` previews the same decision, except
+      // that it never prompts and shows the prompt's default (keep).
       let decision: DriftDecision;
-      if (dryRun) {
-        decision = 'keep';
-      } else if (options.force === true) {
+      if (options.force === true) {
         decision = 'overwrite';
-      } else if (interactive) {
+      } else if (interactive && !dryRun) {
         decision = await promptDriftDecision(resolvedRoot, c.canonical, options);
       } else {
         decision = 'keep';
@@ -832,11 +830,8 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
         console.log(`  · ${c.canonical.destRelPath} (kept; local modifications preserved)`);
         warn(`DRIFT: ${c.canonical.destRelPath} differs from canonical — local version kept`);
         skipped.push(c);
-        finalFileEntries.push({
-          path: c.canonical.destRelPath,
-          sha256: c.localSha,
-          source: c.canonical.source,
-        });
+        keptPaths.add(path.join(resolvedRoot, c.canonical.destRelPath));
+        finalFileEntries.push(c.entry);
       }
     } else if (c.kind === 'removed-upstream') {
       // 0.53.0 UX INVERSION + P1 DATA-LOSS FIX: removed-upstream = a rea-managed
@@ -846,19 +841,17 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
       // mode — the same "don't clobber operator edits" rule the drifted branch
       // applies. Decision matrix (evaluated top-to-bottom):
       //
-      //   --dry-run      → skip   (never mutate; preview only)
+      //   --dry-run      → same decision, previewed (never prompts, never mutates)
       //   --force        → delete (even if locally modified)
       //   --interactive  → prompt (delete/skip; default skip preserves)
       //   --yes          → skip   (script-stable: `-y` never deletes removed-upstream)
       //   locally modified → skip (operator edits win over auto-delete)
       //   default        → delete (UNMODIFIED managed retirement — the intended default)
       let decision: 'delete' | 'skip';
-      if (dryRun) {
-        decision = 'skip';
-      } else if (options.force === true) {
+      if (options.force === true) {
         decision = 'delete';
       } else if (interactive) {
-        decision = await promptRemovedDecision(c.entry.path, options);
+        decision = dryRun ? 'skip' : await promptRemovedDecision(c.entry.path, options);
       } else if (options.yes === true) {
         decision = 'skip';
       } else if (c.localModified) {
@@ -867,7 +860,7 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
         decision = 'delete';
       }
       if (decision === 'delete') {
-        console.log(`  - ${c.entry.path} (deleted; retired by rea)`);
+        console.log(`  - ${c.entry.path} (${dryRun ? 'would delete' : 'deleted'}; retired by rea)`);
         if (!dryRun) {
           // Path originates from the manifest (attacker-controllable). The
           // ManifestPath zod refinement already rejected `..`, absolute
@@ -933,59 +926,111 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
   // .rea/policy.yaml. The installer's marker-classification path
   // refuses to overwrite foreign hooks — same shape as 0.13.2
   // pre-push foreign-hook handling.
-  if (!dryRun) {
-    const pcmResult = await installPrepareCommitMsgHook(resolvedRoot);
+  // `--dry-run` runs the same resolution with writes suppressed, so it lists
+  // the hook files a real run would write.
+  let plannedGitHooks = 0;
+  const notARepo = describeMissingGitRepo(resolvedRoot);
+  if (notARepo !== null) {
+    warn(`git hooks not installed: ${notARepo}. After \`git init\`, re-run \`rea upgrade\`.`);
+  } else {
+    // The installers refresh on a marker match, and an edited hook can still
+    // carry the markers. A file the loop above kept must stay kept.
+    const keptRealPaths = new Set([...keptPaths].map((f) => realPathOrSelf(f)));
+    const isKept = (f: string): boolean => keptRealPaths.has(realPathOrSelf(f));
+    // Already reported by the loop above.
+    const appliedPaths = new Set(
+      applied.flatMap((c) =>
+        c.kind === 'removed-upstream' ? [] : [path.join(resolvedRoot, c.canonical.destRelPath)],
+      ),
+    );
+    const display = (f: string): string => {
+      const rel = path.relative(resolvedRoot, f);
+      return rel.startsWith('..') ? f : rel;
+    };
+    const reportHook = (hookPath: string, refresh: boolean, label: string): void => {
+      if (dryRun) {
+        if (appliedPaths.has(hookPath)) return;
+        plannedGitHooks += 1;
+      }
+      const verb = dryRun ? `would ${refresh ? 'refresh' : 'install'}; ` : '';
+      console.log(`  ${refresh ? '~' : '+'} ${display(hookPath)} (${verb}${label})`);
+    };
+
+    const pcmResult = await installPrepareCommitMsgHook(resolvedRoot, { dryRun, isKept });
     if (pcmResult.skippedForeign) {
-      warn(`  · .husky/prepare-commit-msg (kept; foreign hook detected — see MIGRATING.md)`);
-    } else if (pcmResult.huskyHook ?? pcmResult.gitHook) {
-      const target = pcmResult.huskyHook ?? pcmResult.gitHook;
-      const marker = pcmResult.refreshed ? '~' : '+';
-      console.log(`  ${marker} ${target} (attribution augmenter)`);
+      warn(`  · prepare-commit-msg (kept; foreign hook detected — see MIGRATING.md)`);
+    }
+    for (const hookPath of new Set([pcmResult.gitHook, pcmResult.huskyHook])) {
+      if (hookPath !== undefined) {
+        reportHook(hookPath, pcmResult.refreshed === true, 'attribution augmenter');
+      }
     }
     for (const w of pcmResult.warnings) warn(w);
 
-    // 0.54.0 — G1 spec-gate (Artifact Gates). Lay down `.husky/pre-commit`
-    // on upgrade too (consumers upgrading from a pre-G1 install would not
-    // get the gate unless they re-ran `rea init`). Same shape as the
-    // prepare-commit-msg augmenter above: the hook body is a no-op until
-    // `policy.artifact_gates.g1_spec.mode` is opted into shadow/enforce, so
-    // installing unconditionally is safe; the installer refuses to overwrite
-    // a foreign `.husky/pre-commit` (marker-guarded). `.husky/pre-commit`
-    // is also a canonical file, so the reconcile loop above SHA-tracks it in
-    // the manifest — this call handles the foreign-hook guard + fresh-install
-    // case the reconcile loop's enumerate cannot (mirrors installPrePushFallback).
-    const preCommitResult = await installPreCommitHook({ targetDir: resolvedRoot });
+    // 0.54.0 — G1 spec-gate (Artifact Gates). Consumers upgrading from a pre-G1
+    // install would not get the gate unless they re-ran `rea init`. The body is
+    // a no-op until `policy.artifact_gates.g1_spec.mode` is opted into
+    // shadow/enforce, and the installer refuses to overwrite a foreign hook.
+    const preCommitResult = await installPreCommitHook({
+      targetDir: resolvedRoot,
+      dryRun,
+      isKept,
+    });
+    const preCommitDecision = preCommitResult.decision;
     if (preCommitResult.written !== undefined) {
-      const marker = preCommitResult.decision.action === 'refresh' ? '~' : '+';
-      console.log(
-        `  ${marker} ${path.relative(resolvedRoot, preCommitResult.written)} (G1 spec-gate; no-op until policy opt-in)`,
-      );
-    } else if (preCommitResult.decision.action === 'skip') {
-      warn(`  · .husky/pre-commit (kept; foreign hook detected — see MIGRATING.md)`);
-    }
-
-    // Round-55 P1 follow-up — refresh the `.git/hooks/pre-push` FALLBACK on
-    // upgrade too. Unlike `.husky/pre-push` (a canonical file the reconcile
-    // loop above SHA-tracks + refreshes), the vanilla-git fallback lives
-    // OUTSIDE `.claude/`/`.husky/`, so the reconcile loop never sees it — and
-    // before this call `rea upgrade` left a stale rea-managed fallback body in
-    // place (the mode-aware G3 fix reached only re-`rea init` runs). The
-    // installer is marker-classified: it REFRESHES a rea-managed body (incl.
-    // the now-legacy v6) to the current v7 and refuses to touch foreign hooks.
-    // Same shape + reporting as the pre-commit block above.
-    const prePushResult = await installPrePushFallback({ targetDir: resolvedRoot });
-    if (prePushResult.written !== undefined) {
-      const marker = prePushResult.decision.action === 'refresh' ? '~' : '+';
-      console.log(
-        `  ${marker} ${path.relative(resolvedRoot, prePushResult.written)} (pre-push fallback)`,
+      reportHook(
+        preCommitResult.written,
+        preCommitDecision.action === 'refresh',
+        'G1 spec-gate; no-op until policy opt-in',
       );
     } else if (
-      prePushResult.decision.action === 'skip' &&
-      prePushResult.decision.reason === 'foreign-pre-push'
+      preCommitDecision.action === 'skip' &&
+      preCommitDecision.reason === 'foreign-pre-commit'
     ) {
-      warn(`  · ${path.relative(resolvedRoot, prePushResult.decision.hookPath)} (kept; foreign pre-push detected — see MIGRATING.md)`);
+      warn(
+        `  · ${display(preCommitDecision.hookPath)} (kept; foreign hook detected — see MIGRATING.md)`,
+      );
+    }
+    for (const w of preCommitResult.warnings) warn(w);
+
+    // Round-55 P1 follow-up — the vanilla-git pre-push fallback lives OUTSIDE
+    // `.claude/`/`.husky/`, so the reconcile loop never sees it. The installer
+    // refreshes a rea-managed body (incl. legacy versions) and leaves foreign
+    // hooks alone.
+    const prePushResult = await installPrePushFallback({
+      targetDir: resolvedRoot,
+      dryRun,
+      isKept,
+    });
+    const prePushDecision = prePushResult.decision;
+    if (prePushResult.written !== undefined) {
+      reportHook(prePushResult.written, prePushDecision.action === 'refresh', 'pre-push fallback');
+    } else if (
+      prePushDecision.action === 'skip' &&
+      prePushDecision.reason === 'foreign-pre-push'
+    ) {
+      warn(
+        `  · ${display(prePushDecision.hookPath)} (kept; foreign pre-push detected — see MIGRATING.md)`,
+      );
     }
     for (const w of prePushResult.warnings) warn(w);
+
+    // The entries above were computed before the installers ran, and an
+    // installer can write a body that differs from the packaged copy.
+    if (!dryRun) {
+      const written = new Set(
+        [
+          pcmResult.gitHook,
+          pcmResult.huskyHook,
+          preCommitResult.written,
+          prePushResult.written,
+        ].flatMap((f) => (f === undefined ? [] : [realPathOrSelf(f)])),
+      );
+      for (const [i, entry] of finalFileEntries.entries()) {
+        if (!written.has(realPathOrSelf(path.join(resolvedRoot, entry.path)))) continue;
+        finalFileEntries[i] = { ...entry, sha256: await hashInstalled(resolvedRoot, entry.path) };
+      }
+    }
   }
 
   // 0.49.0 — self-heal legacy installs that pre-date `rea init`'s
@@ -1114,15 +1159,9 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
   if (dryRun) {
     console.log('');
     log('dry run — no changes written.');
-    const planned =
-      counts.new_ +
-      counts.drifted +
-      counts.removedUpstream +
-      (classifications.some((c) => c.kind === 'unmodified' && c.canonicalSha !== c.localSha)
-        ? classifications.filter((c) => c.kind === 'unmodified' && c.canonicalSha !== c.localSha)
-            .length
-        : 0);
-    console.log(`  ${planned} file action(s) planned.`);
+    console.log(
+      `  ${applied.length + plannedGitHooks} file action(s) planned, ${skipped.length} file(s) kept.`,
+    );
     return;
   }
 
@@ -1162,8 +1201,10 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
   );
   if (isBootstrap) {
     console.log('');
-    console.log('Bootstrap mode: existing files were recorded as-is. The next `rea upgrade`');
-    console.log('will compare against the canonical set and surface any legitimate drift.');
+    console.log('Bootstrap mode: no install manifest was found, so rea cannot tell its own older');
+    console.log('files from your edits. Files that differ from this version were kept, and later');
+    console.log('upgrades keep them too. To take the shipped version, run `rea upgrade --interactive`');
+    console.log('(per file) or `rea upgrade --force` (all).');
   }
 
   // 0.53.0 Part B — assisted removal. Under global-first a local

@@ -31,7 +31,7 @@ For each fixture representing a real prior-install shape, every journey:
 
 | Fixture | Journey | Invariants asserted | Status |
 | --- | --- | --- | --- |
-| `no-rea-at-all` | `rea init` | rea dep pinned to `^<current>`; critical hook present **and** registered in `settings.json`; spine skills at `.claude/skills/rea/`; manifest stamped `<current>`; **zero doctor `fail` rows** | green |
+| `no-rea-at-all` | `rea init` | rea dep pinned to `^<current>`; critical hook present **and** registered in `settings.json`; spine skills at `.claude/skills/rea-*/SKILL.md`; manifest stamped `<current>`; **zero doctor `fail` rows** | green |
 | `pinned-0.49` | `rea upgrade` | managed-caret dep bumped `^0.49.0` → `^<current>` (same major, no brick); hooks refreshed + registered; brick diagnostic does **not** fire | green |
 | `already-current` | `rea upgrade` ×2 | second upgrade is idempotent — `package.json` byte-stable and manifest version unchanged | green |
 | `committed-hooks` | `rea doctor` | brick diagnostic **fires** (`fail`) — dep absent + hooks a fresh clone would carry | green |

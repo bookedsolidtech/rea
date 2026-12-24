@@ -37,6 +37,13 @@ import type { BashFile } from 'mvdan-sh';
  */
 const parser = mvdanSh.syntax.NewParser();
 
+/** The text each file was parsed from; its nodes' offsets point into it. */
+const sources = new WeakMap<BashFile, string>();
+
+export function sourceOf(file: BashFile): string | undefined {
+  return sources.get(file);
+}
+
 export type ParseResult = { ok: true; file: BashFile } | { ok: false; error: string };
 
 /**
@@ -61,6 +68,7 @@ export function parseBashCommand(src: string): ParseResult {
     if (file === null || file === undefined) {
       return { ok: false, error: 'parser returned null file' };
     }
+    sources.set(file, src);
     return { ok: true, file };
   } catch (e) {
     // Go errors come through as objects with `.Error()` methods. Native

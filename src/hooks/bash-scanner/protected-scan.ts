@@ -38,6 +38,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Policy } from '../../policy/types.js';
+import type { RuleRoot } from './command-cwd.js';
 import type { DetectedWrite } from './walker.js';
 import { CROSS_ROOT_SHARED_STATE_PATTERNS } from '../_lib/protected-paths.js';
 import { allowVerdict, blockVerdict, type DetectedForm, type Verdict } from './verdict.js';
@@ -101,6 +102,12 @@ const KILL_SWITCH_INVARIANTS: readonly string[] = [
  */
 export interface ProtectedScanContext {
   reaRoot: string;
+  /**
+   * Absolute directory the command runs in, when that is outside `reaRoot`.
+   * The command must then ALSO pass `checkCommandFrom`; the normal scan is
+   * unchanged. Absent for every ordinary call.
+   */
+  commandCwd?: string;
   /**
    * 0.54.0 worktree state: the COMMON (primary-checkout) root. When a
    * write target resolves OUTSIDE the local worktree root but INSIDE
@@ -1071,6 +1078,32 @@ function buildBlockReason(args: {
     '        .husky/*) are unreachable via Bash redirects too — not just',
     '        Write/Edit/MultiEdit. To modify, a human must edit directly.',
   ].join('\n');
+}
+
+/** The protected-paths policy per root, for `checkCommandFrom`. */
+export function protectedRuleRoots(ctx: ProtectedScanContext): RuleRoot[] {
+  const options = { forceDirSemantics: true };
+  const roots: RuleRoot[] = [ctx.commonRoot, ...(ctx.siblingRoots ?? [])].flatMap((dir) => {
+    if (dir === undefined || dir === ctx.reaRoot) return [];
+    const own = ctx.protectedPatternsForRoot?.(dir);
+    const patterns: EffectivePatterns = {
+      full: [...STRICT_CROSS_ROOT_PATTERNS, ...(own?.patterns ?? [])],
+      override: [...(own?.overridePatterns ?? [])],
+    };
+    return [{ dir, match: (rel) => checkPathProtected(rel, patterns, options)?.pattern ?? null }];
+  });
+  const effective = computeEffectivePatterns(ctx);
+  roots.push({
+    dir: ctx.reaRoot,
+    match: (rel) => checkPathProtected(rel, effective, options)?.pattern ?? null,
+  });
+  if (ctx.passwdHome !== undefined) {
+    roots.push({
+      dir: ctx.passwdHome,
+      match: (rel) => (/^\.rea(\/|$)/.test(rel) ? '(~/.rea global trust root)' : null),
+    });
+  }
+  return roots;
 }
 
 /**

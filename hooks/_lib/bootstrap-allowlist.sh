@@ -327,6 +327,33 @@ _bootstrap_check_package_json() {
 }
 
 
+# The root whose `.rea/audit.jsonl` records an allow for project root $1.
+# There is one hash chain per repository, so a linked worktree records in its
+# primary checkout, and a project in a plain subfolder records in the
+# repository around it when that is a rea project too. Mirrors the commonRoot
+# of resolveHookRoots in src/lib/worktree-roots.ts.
+_bootstrap_audit_root() {
+  local root="$1" top common
+  # A halt-check.sh older than 0.54.0 has no common-root resolver.
+  if ! declare -F rea_common_root >/dev/null 2>&1; then
+    printf '%s' "$root"
+    return 0
+  fi
+  if [ -e "$root/.git" ]; then
+    rea_common_root "$root"
+    return 0
+  fi
+  top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -n "$top" ]; then
+    common=$(rea_common_root "$top")
+    if [ -f "$common/.rea/policy.yaml" ] || [ -e "$common/.rea/HALT" ]; then
+      printf '%s' "$common"
+      return 0
+    fi
+  fi
+  printf '%s' "$root"
+}
+
 # Emit audit event `rea.bash.bootstrap_allow`. Two-tier:
 # Tier 1: `rea hook audit-emit` when CLI is reachable (rare in our
 #         caller — the whole point is CLI-missing — but `dist/cli/`
@@ -343,7 +370,8 @@ _bootstrap_check_package_json() {
 #   $6 = package.json declares-rea ("true" or "false")
 #   $7 = declared version range (truncated to 16 chars)
 #   $8 = policy enabled ("true" or "false")
-#   $9 = CLAUDE_PROJECT_DIR
+#   $9 = audit root (the repository's common root; see
+#        _bootstrap_audit_root)
 _bootstrap_emit_audit() {
   local shim="$1"
   local pm="$2"
@@ -848,9 +876,9 @@ _bootstrap_classify_corepack() {
 # Args:
 #   $1 = shim name (used in audit event)
 #   $2 = the extracted single-segment Bash command
-#   $3 = path to package.json (canonical: $CLAUDE_PROJECT_DIR/package.json)
-#   $4 = path to policy.yaml (canonical: $CLAUDE_PROJECT_DIR/.rea/policy.yaml)
-#   $5 = $proj (realpath-resolved project dir for the audit log)
+#   $3 = path to package.json (canonical: $REA_ROOT/package.json)
+#   $4 = path to policy.yaml (canonical: $REA_ROOT/.rea/policy.yaml)
+#   $5 = root whose .rea/audit.jsonl records the allow
 #
 # Echoes "allow" or "refuse" on stdout. Always exits 0.
 bootstrap_allowlist_check() {
@@ -1014,7 +1042,7 @@ bootstrap_allowlist_check() {
 # Args:
 #   $1 = shim name (passed verbatim to bootstrap_allowlist_check)
 #   $2 = the extracted Bash command string
-#   $3 = REA_ROOT (resolved by the shim's halt-check.sh sourcing)
+#   $3 = REA_ROOT (the active root, after shim_worktree_handoff)
 _bootstrap_shim_pm_route() {
   # R3-P1 (codex round 3): pin a local IFS so a hostile parent
   # environment that exported `IFS=X` cannot reshape the `read -ra`
@@ -1041,26 +1069,25 @@ _bootstrap_shim_pm_route() {
     *) return 1 ;;
   esac
 
-  # Resolve project root with realpath. CLAUDE_PROJECT_DIR wins when
-  # available; fall back to REA_ROOT. ast-parser-specialist locked
-  # the cd-pwd-P idiom for realpath resolution on bash 3.2.
-  local proj_root="$rea_root"
-  if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
-    if proj_root=$(cd "$CLAUDE_PROJECT_DIR" 2>/dev/null && pwd -P 2>/dev/null); then
-      :
-    else
-      proj_root="$rea_root"
-    fi
+  # Everything is read from the ACTIVE root: the install changes that root's
+  # package.json, so no other root's declaration can vouch for it. In a
+  # worktree or nested-project session CLAUDE_PROJECT_DIR names another root.
+  local active_root
+  active_root=$(cd "$rea_root" 2>/dev/null && pwd -P) || return 1
+
+  # An opt-out in the session's own project holds here too: a nested project
+  # cannot turn the allowlist back on.
+  if ! _bootstrap_allowlist_policy_enabled "$(rea_root)/.rea/policy.yaml"; then
+    return 1
   fi
 
-  local policy_file="$rea_root/.rea/policy.yaml"
-  if [ ! -f "$policy_file" ]; then
-    policy_file="$proj_root/.rea/policy.yaml"
-  fi
-  local pj="$proj_root/package.json"
+  local policy_file="$active_root/.rea/policy.yaml"
+  local pj="$active_root/package.json"
+  local audit_root
+  audit_root=$(_bootstrap_audit_root "$active_root")
 
   local verdict
-  verdict=$(bootstrap_allowlist_check "$shim_name" "$cmd" "$pj" "$policy_file" "$proj_root")
+  verdict=$(bootstrap_allowlist_check "$shim_name" "$cmd" "$pj" "$policy_file" "$audit_root")
   case "$verdict" in
     allow) return 0 ;;
     # R7-P1: audit-integrity failure — propagate refuse-hard to the

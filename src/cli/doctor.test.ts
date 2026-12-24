@@ -28,6 +28,7 @@ import {
   checkTokenEconomy,
   checksFromProbeState,
   collectChecks,
+  isGitRepo,
   type CheckResult,
   type PolicyReaderProbes,
 } from './doctor.js';
@@ -79,9 +80,17 @@ async function makeScratchRepo(opts: { codexRequired: boolean | undefined }): Pr
   // Simulate a git repo so the non-git escape hatch does NOT kick in for
   // tests that are exercising the git-hook checks directly. Tests that want
   // to exercise the non-git path create a scratch dir without `.git/`.
-  await fs.mkdir(path.join(dir, '.git', 'hooks'), { recursive: true });
+  await makeGitDir(path.join(dir, '.git'));
 
   return { dir };
+}
+
+/** The minimum git itself accepts as a git directory, plus `hooks/`. */
+async function makeGitDir(gitDir: string): Promise<void> {
+  for (const sub of ['hooks', 'objects', 'refs']) {
+    await fs.mkdir(path.join(gitDir, sub), { recursive: true });
+  }
+  await fs.writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
 }
 
 function findCheck(checks: CheckResult[], labelFragment: string): CheckResult | undefined {
@@ -666,7 +675,7 @@ describe('rea doctor — non-git escape hatch', () => {
     const repo = await makeNonGitScratch();
     cleanup.push(repo.dir);
     const realGitDir = path.join(repo.dir, 'real-gitdir');
-    await fs.mkdir(path.join(realGitDir, 'hooks'), { recursive: true });
+    await makeGitDir(realGitDir);
     const dotGit = path.join(repo.dir, '.git');
     // Relative form — same as linked-worktree shape.
     await fs.writeFile(dotGit, 'gitdir: real-gitdir\n', 'utf8');
@@ -679,23 +688,84 @@ describe('rea doctor — non-git escape hatch', () => {
   });
 
   it('`.git/` exists but `.git/hooks/` does not: commit-msg check warns, does not crash (F2)', async () => {
-    // A partially-initialized repo (e.g. `git init --bare` in an unusual
-    // place, or a manual checkout manipulation) can have `.git/` without
+    // A repo created from an empty git template has a valid `.git/` without
     // `.git/hooks/`. `isGitRepo` returns true for this shape, so the
     // git-hook checks run. They must degrade gracefully — not crash — and
     // report the missing hook as a warn. This matches the pre-0.5.1
     // behavior and is what consumers running `rea init` next would see.
     const repo = await makeNonGitScratch();
     cleanup.push(repo.dir);
-    await fs.mkdir(path.join(repo.dir, '.git'), { recursive: true });
-    // NO `.git/hooks/` directory.
+    await makeGitDir(path.join(repo.dir, '.git'));
+    await fs.rmdir(path.join(repo.dir, '.git', 'hooks'));
 
     const checks = collectChecks(repo.dir);
     const commitMsg = findCheck(checks, 'commit-msg hook installed');
     expect(commitMsg?.status).toBe('warn');
     expect(commitMsg?.detail).toMatch(/missing/);
-    // And the non-git info line is NOT emitted because `.git/` exists.
+    // And the non-git info line is NOT emitted because this is a real repo.
     expect(findCheck(checks, 'git hooks')).toBeUndefined();
+  });
+
+  it('`.git/` holding only `hooks/` is not a git repo, and doctor names it', async () => {
+    const repo = await makeNonGitScratch();
+    cleanup.push(repo.dir);
+    const fake = path.join(repo.dir, '.git');
+    await fs.mkdir(path.join(fake, 'hooks'), { recursive: true });
+
+    expect(isGitRepo(repo.dir)).toBe(false);
+    const checks = collectChecks(repo.dir);
+    expect(findCheck(checks, 'commit-msg hook installed')).toBeUndefined();
+    const info = findCheck(checks, 'git hooks');
+    expect(info?.status).toBe('info');
+    expect(info?.detail).toContain(`${fake} exists but is not a git repo`);
+    expect(info?.detail).toMatch(/remove it by hand/);
+  });
+
+  it('isGitRepo agrees with git on each `.git` shape', async () => {
+    const root = (await makeNonGitScratch()).dir;
+    cleanup.push(root);
+    const git = (...args: string[]): Promise<unknown> => execFileAsync('git', args);
+    const at = (name: string): string => path.join(root, name);
+
+    await git('init', '--quiet', at('plain'));
+    await git('init', '--quiet', '--separate-git-dir', at('elsewhere'), at('separate'));
+    await git(
+      '-C', at('plain'), '-c', 'user.name=t', '-c', 'user.email=t@example.com',
+      '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '--no-verify', '-m', 'x',
+    );
+    await git('-C', at('plain'), 'worktree', 'add', '--quiet', at('linked'));
+    await git('-C', at('plain'), 'checkout', '--quiet', '--detach');
+    for (const [name, missing] of [
+      ['no-head', 'HEAD'],
+      ['no-objects', 'objects'],
+      ['no-refs', 'refs'],
+    ] as const) {
+      await makeGitDir(path.join(at(name), '.git'));
+      await fs.rm(path.join(at(name), '.git', missing), { recursive: true });
+    }
+    await makeGitDir(path.join(at('bad-head'), '.git'));
+    await fs.writeFile(path.join(at('bad-head'), '.git', 'HEAD'), 'nonsense\n');
+
+    const expected = {
+      plain: true,
+      separate: true,
+      linked: true,
+      'no-head': false,
+      'no-objects': false,
+      'no-refs': false,
+      'bad-head': false,
+    };
+    for (const [name, isRepo] of Object.entries(expected)) {
+      // Stop git from discovering a parent repo above the scratch dir.
+      const gitSays = await execFileAsync('git', ['-C', at(name), 'rev-parse', '--git-dir'], {
+        env: { ...process.env, GIT_CEILING_DIRECTORIES: root },
+      }).then(
+        () => true,
+        () => false,
+      );
+      expect({ name, gitSays }).toEqual({ name, gitSays: isRepo });
+      expect({ name, reaSays: isGitRepo(at(name)) }).toEqual({ name, reaSays: isRepo });
+    }
   });
 });
 
@@ -1028,7 +1098,7 @@ describe('rea doctor — checkCodexBinaryOnPath (Fix C / 0.12.0)', () => {
       path.join(tmp, '.rea', 'registry.yaml'),
       ['version: "1"', 'servers: []', ''].join('\n'),
     );
-    await fs.mkdir(path.join(tmp, '.git', 'hooks'), { recursive: true });
+    await makeGitDir(path.join(tmp, '.git'));
     const checks = collectChecks(tmp);
     const cdx = checks.find((c) => c.label === 'codex CLI on PATH');
     expect(cdx).toBeDefined();
@@ -1063,7 +1133,7 @@ describe('rea doctor — checkCodexBinaryOnPath (Fix C / 0.12.0)', () => {
       path.join(tmp, '.rea', 'registry.yaml'),
       ['version: "1"', 'servers: []', ''].join('\n'),
     );
-    await fs.mkdir(path.join(tmp, '.git', 'hooks'), { recursive: true });
+    await makeGitDir(path.join(tmp, '.git'));
     const checks = collectChecks(tmp);
     const cdx = checks.find((c) => c.label === 'codex CLI on PATH');
     expect(cdx).toBeUndefined();
@@ -2560,25 +2630,25 @@ describe('rea doctor — policy-reader tier checks (0.39.0)', () => {
 
 // ── Spine distribution (spec §4): checkSpineInstalled ───────────────────────
 //
-// The process-spine skills payload (`spine/*.md` → `.claude/skills/rea/`) is
+// The process-spine skills payload (`spine/` → `.claude/skills/`) is
 // version-pinned to the rea release. checkSpineInstalled mirrors
 // checkAgentsPresent/checkHooksInstalled and adds the drift dimension the
 // spec requires — the refuse-and-report surface for locally-modified spine
 // files. Advisory: warn on absence/drift, never a hard fail.
+import { sha256OfBuffer } from './install/sha.js';
 import { PKG_ROOT } from './utils.js';
 
 const SPINE_DIR = path.join(PKG_ROOT, 'spine');
 
 async function spinePayloadNames(): Promise<string[]> {
-  const names = (await fs.readdir(SPINE_DIR)).filter((n) => n.endsWith('.md'));
-  names.sort();
-  return names;
+  const names = await fs.readdir(SPINE_DIR, { recursive: true });
+  return names.filter((n) => n.endsWith('.md')).sort();
 }
 
 async function layDownSpine(baseDir: string): Promise<void> {
-  const dst = path.join(baseDir, '.claude', 'skills', 'rea');
-  await fs.mkdir(dst, { recursive: true });
+  const dst = path.join(baseDir, '.claude', 'skills');
   for (const name of await spinePayloadNames()) {
+    await fs.mkdir(path.dirname(path.join(dst, name)), { recursive: true });
     await fs.copyFile(path.join(SPINE_DIR, name), path.join(dst, name));
   }
 }
@@ -2589,13 +2659,14 @@ describe('rea doctor — checkSpineInstalled (spec §4 spine distribution)', () 
     await Promise.all(cleanup.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
   });
 
-  it('warns (not fails) when .claude/skills/rea/ is absent — upgrade-lag signal', async () => {
+  it('warns (not fails) when no skills are installed — upgrade-lag signal', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-spine-'));
     cleanup.push(dir);
     const r = checkSpineInstalled(dir);
     expect(r.status).toBe('warn');
-    // Names the inspected path (the rea-owned subdir) AND the next step.
-    expect(r.detail).toContain(path.join(dir, '.claude', 'skills', 'rea'));
+    // Names the inspected path, what is missing, AND the next step.
+    expect(r.detail).toContain(path.join(dir, '.claude', 'skills'));
+    expect(r.detail).toContain('rea-grill/SKILL.md');
     expect(r.detail).toMatch(/rea upgrade/);
   });
 
@@ -2605,17 +2676,84 @@ describe('rea doctor — checkSpineInstalled (spec §4 spine distribution)', () 
     await layDownSpine(dir);
     const r = checkSpineInstalled(dir);
     expect(r.status).toBe('pass');
-    const count = (await spinePayloadNames()).length;
-    expect(r.detail).toContain(`${count} spine skills present`);
+    // Six skills; the README index is not one.
+    expect(r.detail).toContain('6 spine skills present');
+  });
+
+  it('warns that the old flat layout is not loadable, and names each skill', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-spine-'));
+    cleanup.push(dir);
+    const flat = path.join(dir, '.claude', 'skills', 'rea');
+    await fs.mkdir(flat, { recursive: true });
+    await fs.writeFile(path.join(flat, 'grill.md'), 'old\n', 'utf8');
+    const r = checkSpineInstalled(dir);
+    expect(r.status).toBe('warn');
+    expect(r.detail).toContain('rea-grill/SKILL.md');
+    expect(r.detail).toContain('.claude/skills/rea/grill.md');
+  });
+
+  it('calls a leftover flat file safe to delete only when it is what rea installed', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-spine-'));
+    cleanup.push(dir);
+    await layDownSpine(dir);
+    const flat = path.join(dir, '.claude', 'skills', 'rea');
+    await fs.writeFile(path.join(flat, 'grill.md'), 'shipped\n', 'utf8');
+    await fs.writeFile(path.join(flat, 'implement.md'), 'shipped, then edited\n', 'utf8');
+    await fs.writeFile(path.join(flat, 'to-spec.md'), 'not in the manifest\n', 'utf8');
+    await fs.mkdir(path.join(dir, '.rea'));
+    const sha256 = sha256OfBuffer('shipped\n');
+    await fs.writeFile(
+      path.join(dir, '.rea', 'install-manifest.json'),
+      JSON.stringify({
+        version: '0.54.2',
+        profile: 'minimal',
+        installed_at: '2026-01-01T00:00:00Z',
+        files: ['grill', 'implement'].map((s) => ({
+          path: `.claude/skills/rea/${s}.md`,
+          sha256,
+          source: 'skill',
+        })),
+      }),
+      'utf8',
+    );
+    const r = checkSpineInstalled(dir);
+    expect(r.status).toBe('pass');
+    const [, safe, edited] = r.detail!.split('; no longer ');
+    expect(safe).toBe('used, safe to delete: .claude/skills/rea/grill.md');
+    expect(edited).toContain('may hold local edits');
+    expect(edited).toContain('.claude/skills/rea/implement.md, .claude/skills/rea/to-spec.md');
+  });
+
+  it('warns when a skill name does not match its directory', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-spine-'));
+    cleanup.push(dir);
+    await layDownSpine(dir);
+    const file = path.join(dir, '.claude', 'skills', 'rea-grill', 'SKILL.md');
+    const body = await fs.readFile(file, 'utf8');
+    await fs.writeFile(file, body.replace('name: rea-grill', 'name: other'), 'utf8');
+    const r = checkSpineInstalled(dir);
+    expect(r.status).toBe('warn');
+    expect(r.detail).toContain('rea-grill/SKILL.md (name: other)');
+  });
+
+  it('ignores user skills in the shared directory', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-spine-'));
+    cleanup.push(dir);
+    await layDownSpine(dir);
+    const user = path.join(dir, '.claude', 'skills', 'zz-user-skill');
+    await fs.mkdir(user, { recursive: true });
+    await fs.writeFile(path.join(user, 'SKILL.md'), '# no front matter\n', 'utf8');
+    const r = checkSpineInstalled(dir);
+    expect(r.status).toBe('pass');
+    expect(r.detail).not.toContain('zz-user-skill');
   });
 
   it('warns and names the drifted file when an installed spine file is locally modified', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-spine-'));
     cleanup.push(dir);
     await layDownSpine(dir);
-    const names = await spinePayloadNames();
-    const victim = names.find((n) => n === 'grill.md') ?? names[0]!;
-    await fs.writeFile(path.join(dir, '.claude', 'skills', 'rea', victim), '# local edit\n', 'utf8');
+    const victim = 'rea-grill/SKILL.md';
+    await fs.appendFile(path.join(dir, '.claude', 'skills', victim), '\nlocal edit\n', 'utf8');
     const r = checkSpineInstalled(dir);
     expect(r.status).toBe('warn');
     expect(r.detail).toContain(victim);
@@ -2629,7 +2767,7 @@ describe('rea doctor — checkSpineInstalled (spec §4 spine distribution)', () 
     await layDownSpine(dir);
     const names = await spinePayloadNames();
     const victim = names[0]!;
-    await fs.rm(path.join(dir, '.claude', 'skills', 'rea', victim));
+    await fs.rm(path.join(dir, '.claude', 'skills', victim));
     const r = checkSpineInstalled(dir);
     expect(r.status).toBe('warn');
     expect(r.detail).toContain(victim);
@@ -2653,10 +2791,17 @@ describe('rea doctor — checkTokenEconomy (D5 advisory budget)', () => {
     await Promise.all(cleanup.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
   });
 
+  const skillBody = (name: string, description: string): string =>
+    `---\nname: ${name}\ndescription: "${description}"\n---\n\nbody\n`;
+
   async function writeSkill(dir: string, name: string, description: string): Promise<void> {
+    await fs.mkdir(path.join(dir, name), { recursive: true });
+    await fs.writeFile(path.join(dir, name, 'SKILL.md'), skillBody(name, description), 'utf8');
+  }
+
+  async function writeFlat(dir: string, name: string, description: string): Promise<void> {
     await fs.mkdir(dir, { recursive: true });
-    const body = `---\nname: ${name}\ndescription: "${description}"\n---\n\nbody\n`;
-    await fs.writeFile(path.join(dir, `${name}.md`), body, 'utf8');
+    await fs.writeFile(path.join(dir, `${name}.md`), skillBody(name, description), 'utf8');
   }
 
   it('info + counts skills across BOTH .claude/skills and .claude/commands', async () => {
@@ -2664,32 +2809,35 @@ describe('rea doctor — checkTokenEconomy (D5 advisory budget)', () => {
     cleanup.push(dir);
     await writeSkill(path.join(dir, '.claude', 'skills'), 'a', 'x');
     await writeSkill(path.join(dir, '.claude', 'skills'), 'b', 'x');
-    await writeSkill(path.join(dir, '.claude', 'commands'), 'c', 'x');
+    await writeFlat(path.join(dir, '.claude', 'commands'), 'c', 'x');
     const r = checkTokenEconomy(dir);
     expect(r.status).toBe('info');
     expect(r.detail).toContain('3/15 user-invoked skills');
   });
 
-  it('counts rea-owned spine skills in .claude/skills/rea without double-counting the bare root', async () => {
+  it('counts user and rea skills once each, and not flat files that never load', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-tok-'));
     cleanup.push(dir);
-    // One user skill at the shared bare root, two spine skills in the
-    // rea-owned subdir. The bare-root read is non-recursive, so the `rea/`
-    // subdir must contribute exactly its own two files (no double count).
-    await writeSkill(path.join(dir, '.claude', 'skills'), 'user', 'x');
-    await writeSkill(path.join(dir, '.claude', 'skills', 'rea'), 'grill', 'x');
-    await writeSkill(path.join(dir, '.claude', 'skills', 'rea'), 'implement', 'x');
+    const skills = path.join(dir, '.claude', 'skills');
+    await writeSkill(skills, 'user', 'x');
+    await writeSkill(skills, 'rea-grill', 'x');
+    await writeSkill(skills, 'rea-implement', 'x');
+    // Leftovers of the flat layout, and a command shadowed by a skill.
+    await writeFlat(path.join(skills, 'rea'), 'grill', 'x');
+    await writeFlat(skills, 'stray', 'x');
+    await writeFlat(path.join(dir, '.claude', 'commands'), 'user', 'x');
     const r = checkTokenEconomy(dir);
     expect(r.status).toBe('info');
     expect(r.detail).toContain('3/15 user-invoked skills');
   });
 
-  it('does NOT count files without a description front-matter (e.g. README)', async () => {
+  it('does NOT count a SKILL.md without a description front-matter', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-tok-'));
     cleanup.push(dir);
     const skillsDir = path.join(dir, '.claude', 'skills');
     await writeSkill(skillsDir, 'real', 'x');
-    await fs.writeFile(path.join(skillsDir, 'README.md'), '# index\n\nno front-matter\n', 'utf8');
+    await fs.mkdir(path.join(skillsDir, 'bare'));
+    await fs.writeFile(path.join(skillsDir, 'bare', 'SKILL.md'), '# no front-matter\n', 'utf8');
     const r = checkTokenEconomy(dir);
     expect(r.detail).toContain('1/15 user-invoked skills');
   });

@@ -44,7 +44,7 @@ import path from 'node:path';
 
 const { syntax } = mvdanSh;
 import type { DetectedForm, SourcePosition } from './verdict.js';
-import { parseBashCommand } from './parser.js';
+import { parseBashCommand, sourceOf } from './parser.js';
 
 /**
  * Normalize a command head to its basename for dispatcher matching.
@@ -209,6 +209,7 @@ export interface DetectedWrite {
  */
 export function walkForWrites(file: BashFile): DetectedWrite[] {
   const out: DetectedWrite[] = [];
+  const forced: number[] = [];
   // Defensive: a malformed `BashFile` (parser returned a node with no
   // `Stmts`) walks fine — `syntax.Walk` is null-tolerant. We keep the
   // pre-refactor early-return only for obvious nullish.
@@ -246,6 +247,7 @@ export function walkForWrites(file: BashFile): DetectedWrite[] {
           // Stmt. Redirect substitution recursion (`< <(rm)`) is
           // handled by Walk visiting the ProcSubst.Stmts directly.
           extractStmtRedirects(node, out);
+          collectForcedRedirects(node, forced);
           // Codex round 2 R2-12: heredoc-into-shell re-parse. Walk's
           // generic traversal visits the heredoc Word, but its Body
           // is a string-level re-parse, not an AST recurse. Keep this.
@@ -321,7 +323,46 @@ export function walkForWrites(file: BashFile): DetectedWrite[] {
   // scanner refuses on the same kill-switch terms it would for a
   // direct redirect.
   detectFuncDeclThenCall(file, out);
+  detectForcedRedirects(file, forced, out);
   return out;
+}
+
+/** Write operators after which zsh takes a `!` as part of the operator. */
+const FORCEABLE_OPS = new Set([0x36, 0x37, 0x3b, 0x40, 0x41]);
+
+function collectForcedRedirects(stmt: BashNode, offsets: number[]): void {
+  for (const r of asArray(stmt['Redirs']) as BashNode[]) {
+    if (!FORCEABLE_OPS.has(r['Op'] as number)) continue;
+    const word = r['Word'] as { Pos(): { Offset(): number } } | null;
+    if (word) offsets.push(word.Pos().Offset());
+  }
+}
+
+/**
+ * `>! file`. bash reads the `!` as the file name and `file` as an argument;
+ * zsh reads the `!` as part of the operator. The two also disagree on which
+ * words belong to the command, so the text is read a second time without the
+ * `!` and the writes of both readings count.
+ */
+function detectForcedRedirects(
+  file: BashFile,
+  offsets: readonly number[],
+  out: DetectedWrite[],
+): void {
+  const source = sourceOf(file);
+  if (source === undefined || offsets.length === 0) return;
+  const bytes = Buffer.from(source, 'utf8'); // offsets count bytes
+  let found = false;
+  for (const at of offsets) {
+    // Unquoted and directly after the operator, or it is an ordinary name.
+    if (bytes[at] !== 0x21 || (bytes[at - 1] !== 0x3e && bytes[at - 1] !== 0x26)) continue;
+    bytes[at] = 0x20;
+    found = true;
+  }
+  if (!found) return;
+  const parsed = parseBashCommand(bytes.toString('utf8'));
+  if (parsed.ok) out.push(...walkForWrites(parsed.file));
+  else out.push({ path: '', form: 'redirect', position: { line: 0, col: 0 }, dynamic: true });
 }
 
 /**
@@ -1859,11 +1900,14 @@ function detectPipeIntoBareShell(binaryCmd: BashNode, out: DetectedWrite[]): voi
   });
 }
 
+/** Op code of `>&`: a write or a descriptor copy, depending on its word. */
+const DUPLICATE_OUT = 0x3b;
+
 /**
  * Extract Stmt-level redirects. Op is a numeric code; we map the write
  * ops via a table. `<` (read), `<<` (heredoc-stdin), `<<<` (here-string-
  * stdin) are NOT writes. `>`, `>>`, `>|`, `&>`, `&>>`, `<>` (read+write
- * — yes, this is a write) all are.
+ * — yes, this is a write) all are, and so is `>&` before a file name.
  *
  * mvdan-sh exposes Op as a number; the values match the upstream Go
  * `RedirOperator` constants. We don't import them directly (the JS
@@ -1880,21 +1924,33 @@ const REDIR_OP_NAMES: Record<number, DetectedForm> = {
   //          in the Op code, so a single mapping suffices.
   //   0x37 = `>>` (AppOut)
   //   0x39 = `<>` (RdrInOut — read+write; treat as write defensively)
+  //   0x3b = `>&` (DplOut) — a write unless the word names a descriptor,
+  //          see `isDescriptorWord`
   //   0x3c = `>|` (ClbOut, noclobber-override)
   //   0x40 = `&>` (RdrAll, both stdout+stderr)
   //   0x41 = `&>>` (AppAll, append both)
   //
-  // `<` (RdrIn=0x35), `<<` (Hdoc=0x3d), `<<<` (HereStr=0x3b),
-  // `<<-` (DashHdoc=0x3e) are reads — NOT in this map. Codex round 2
-  // R2-12: heredoc bodies feeding bash/sh/zsh ARE re-parsed in
-  // extractHeredocShellPayloads.
+  // `<` (RdrIn=0x38), `<&` (DplIn=0x3a), `<<` (Hdoc=0x3d),
+  // `<<<` (WordHdoc=0x3f), `<<-` (DashHdoc=0x3e) are reads — NOT in
+  // this map. Codex round 2 R2-12: heredoc bodies feeding bash/sh/zsh
+  // ARE re-parsed in extractHeredocShellPayloads.
   0x36: 'redirect',
   0x37: 'redirect',
   0x39: 'redirect',
+  [DUPLICATE_OUT]: 'redirect',
   0x3c: 'redirect',
   0x40: 'redirect',
   0x41: 'redirect',
 };
+
+/**
+ * True when the word after `>&` is a descriptor number, `N-` (move it) or `-`
+ * (close). Anything else is a file name. An unresolved word may be either, so
+ * it is not one.
+ */
+function isDescriptorWord(word: WordValue): boolean {
+  return !word.dynamic && /^(?:\d+-?|-)$/.test(word.value.replace(/\\/g, ''));
+}
 
 function extractStmtRedirects(stmt: BashNode, out: DetectedWrite[]): void {
   const redirs = asArray(stmt['Redirs']);
@@ -1914,6 +1970,7 @@ function extractStmtRedirects(stmt: BashNode, out: DetectedWrite[]): void {
     if (!word || typeof word !== 'object') continue;
     const path = wordToString(word as BashNode);
     if (path === null) continue;
+    if (op === DUPLICATE_OUT && isDescriptorWord(path)) continue;
     const position = nodePosition(node);
     out.push({
       path: path.value,

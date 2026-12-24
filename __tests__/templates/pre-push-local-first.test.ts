@@ -62,8 +62,15 @@ describe('templates/pre-push.local-first.sh — round-27 F5', () => {
     expect(body).toMatch(/command -v awk >\/dev\/null 2>&1 \|\| \{ printf 'enforce'; return 0; \}/);
     // round-55: presence/precedence detection — g3_review present is
     // authoritative; local_review only consulted when g3 is absent.
-    expect(body).toMatch(/if \(s ~ \/g3_review\[\^A-Za-z_\]\.\*mode:\/\) \{ g3p=1; g3v=classify\(s\) \}/);
-    expect(body).toMatch(/else if \(s ~ \/local_review\[\^A-Za-z_\]\.\*mode:\/\) \{ lgp=1; lgv=classify\(s\) \}/);
+    expect(body).toMatch(/function wanted\(k\)\{ return k=="g3_review" \|\| k=="local_review" \}/);
+    expect(body).toMatch(
+      /function found\(k,m\)\{ if \(k=="g3_review"\) \{ g3p=1; g3v=m \} else \{ lgp=1; lgv=m \} \}/,
+    );
+    // Only a `mode` key directly under one of those two gates counts.
+    expect(body).toMatch(
+      /name\[d\]=="mode" && wanted\(own\[d\]\)\) found\(own\[d\], classify\(tok\)\)/,
+    );
+    expect(body).toMatch(/k=="mode"\) found\(blk, classify\(r\)\)/);
     expect(body).toMatch(/if \(g3p\) print \(g3v=="" \? "enforce" : g3v\)/);
     expect(body).toMatch(/else if \(lgp\) print \(lgv=="off" \? "off" : "enforce"\)/);
     expect(body).toMatch(/else print "off"/);

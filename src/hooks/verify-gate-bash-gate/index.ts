@@ -73,6 +73,7 @@ import {
   readStdinWithTimeout,
 } from '../_lib/payload.js';
 import { runBlockedScan } from '../bash-scanner/index.js';
+import { COMMAND_CWD_REFUSED } from '../bash-scanner/command-cwd.js';
 import { loadPolicy } from '../../policy/loader.js';
 import type { GateMode } from '../../policy/types.js';
 import { appendAuditRecord, InvocationStatus, Tier } from '../../audit/append.js';
@@ -91,8 +92,19 @@ const SERVER_NAME = 'rea' as const;
  */
 const TASKS_RELATIVE = '.rea/tasks.jsonl';
 
+/**
+ * A redirect operator followed by `!`, which bash and zsh read differently.
+ * When the scan cannot resolve such a command, this gate refuses it too.
+ */
+const FORCED_REDIRECT = />&?!/;
+
 export interface VerifyGateBashGateOptions {
   reaRoot?: string;
+  /**
+   * `--command-cwd`: the directory the command runs in, when this gate applies
+   * the policy of another project to it. Only simple writes then pass.
+   */
+  commandCwd?: string;
   stdinOverride?: string | Buffer;
   stderrWrite?: (s: string) => void;
 }
@@ -250,6 +262,7 @@ export async function runVerifyGateBashGate(
   const verdict = runBlockedScan(
     {
       reaRoot,
+      ...(options.commandCwd !== undefined ? { commandCwd: options.commandCwd } : {}),
       commonRoot,
       siblingRoots,
       // Round-57 P1: a Bash command run from a SUBDIRECTORY resolves a relative
@@ -267,6 +280,26 @@ export async function runVerifyGateBashGate(
     },
     cmd,
   );
+
+  // Another project's rules are being applied and the command is not simple
+  // enough to know what it writes.
+  if (verdict.hit_pattern === COMMAND_CWD_REFUSED) {
+    return resolveHit(
+      { would_block: true, reason: 'command_cwd_not_simple' },
+      `${verdict.reason ?? ''}\n${uncertainBanner('not a simple write')}`,
+    );
+  }
+
+  if (
+    verdict.verdict === 'block' &&
+    verdict.hit_pattern !== TASKS_RELATIVE &&
+    FORCED_REDIRECT.test(cmd)
+  ) {
+    return resolveHit(
+      { would_block: true, reason: 'redirect_unresolved' },
+      uncertainBanner('unresolved redirect'),
+    );
+  }
 
   // A `block` verdict is a G2 hit ONLY when it is a STATIC match on the task
   // store (`hit_pattern === TASKS_RELATIVE`) — which INCLUDES a symlink ALIAS

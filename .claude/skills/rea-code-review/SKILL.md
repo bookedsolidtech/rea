@@ -1,18 +1,14 @@
 ---
-name: code-review
+name: rea-code-review
 description: "Fresh-eyes review of an implementation against its SPEC and against house standards, in a clean context — the reviewer did not write the work. Two axes: spec-conformance and standards-conformance. Prose-aware (books and documents are first-class). Produces a diagnosis for the review queue; never auto-fixes past a gate."
 argument-hint: "<ticket id or diff target>"
 allowed-tools:
-  - Read
-  - Bash(git diff:*)
-  - Bash(git log:*)
   - Bash(rea tasks:*)
-  - Agent
 ---
 
-# code-review — Fresh Eyes, Against the Spec
+# rea-code-review — Fresh Eyes, Against the Spec
 
-`code-review` is the *review* stage of the spine. It checks an implementation with **fresh eyes in a clean context** — crucially, the reviewer is *not* the context that wrote the work. Models are bad at reviewing what they just produced ("I wrote it, so it's fine"); a clean-context reviewer comparing the diff to the original spec catches what the ticket missed.
+`rea-code-review` is the *review* stage of the spine. It checks an implementation with **fresh eyes in a clean context** — crucially, the reviewer is *not* the context that wrote the work. Models are bad at reviewing what they just produced ("I wrote it, so it's fine"); a clean-context reviewer comparing the diff to the original spec catches what the ticket missed.
 
 ## The two axes
 
@@ -34,7 +30,7 @@ The mechanics are identical; only the standards file differs.
 
 ## Diagnosis, not auto-fix
 
-`code-review` **produces a diagnosis for review** — it does not regenerate or auto-fix past a gate. This honors the review-gate-before-regen law: the review is input to a human (or to a follow-up `implement` ticket), never an autonomous rewrite that slips a gate. Output structured findings and a verdict (pass / concerns / blocking). If findings warrant rework, they become the basis for a new ticket, not an in-place silent rewrite.
+`rea-code-review` **produces a diagnosis for review** — it does not regenerate or auto-fix past a gate. This honors the review-gate-before-regen law: the review is input to a human (or to a follow-up `rea-implement` ticket), never an autonomous rewrite that slips a gate. Output structured findings and a verdict (pass / concerns / blocking). If findings warrant rework, they become the basis for a new ticket, not an in-place silent rewrite.
 
 ## Evidence and the tracker
 
@@ -50,9 +46,9 @@ rea tasks complete T-0004
 ## Overnight-safe and gate-respecting
 
 - Run unattended: produce the diagnosis, park it as an artifact in the **review queue**, and surface only *true blockers*. Do not fire an interactive prompt mid-run.
-- Skills orchestrate; hooks gate. `code-review` never modifies policy, HALT, hooks, or any gate, and a `pass` verdict from this skill never launders past an authoritative gate — if a gate says wait, the work waits, review verdict notwithstanding.
+- Skills orchestrate; hooks gate. `rea-code-review` never modifies policy, HALT, hooks, or any gate, and a `pass` verdict from this skill never launders past an authoritative gate — if a gate says wait, the work waits, review verdict notwithstanding.
 
 ## Handoff
 
 - **Pass** → the ticket's work is ready to proceed to its next gate (e.g. the push/review gate) with the review recorded as evidence.
-- **Concerns / blocking** → open a follow-up ticket via `to-tickets`/`rea tasks` describing the rework; `implement` picks it up in a fresh context. The loop closes cleanly without ever bypassing a gate.
+- **Concerns / blocking** → open a follow-up ticket via `rea-to-tickets`/`rea tasks` describing the rework; `rea-implement` picks it up in a fresh context. The loop closes cleanly without ever bypassing a gate.

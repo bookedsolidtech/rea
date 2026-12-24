@@ -51,6 +51,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EXPECTED_HOOKS } from '../../src/cli/doctor.js';
+import { enumerateCanonicalFiles } from '../../src/cli/install/canonical.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -204,6 +205,19 @@ describe.runIf(PACK_TESTS_ENABLED)('package byte-fidelity', () => {
       );
       expect(shipped, `templates/${name} drift between source and tarball`).toBe(
         source,
+      );
+    }
+  });
+
+  it('every spine skill file is in the tarball, byte-identical to source', async () => {
+    const shipped = (await enumerateCanonicalFiles(tree.root)).filter((c) => c.source === 'skill');
+    const source = (await enumerateCanonicalFiles(REPO_ROOT)).filter((c) => c.source === 'skill');
+    expect(source).toHaveLength(7);
+    expect(shipped.map((c) => c.destRelPath)).toEqual(source.map((c) => c.destRelPath));
+    for (const [i, c] of source.entries()) {
+      const packed = shipped[i];
+      expect(packed && (await fsp.readFile(packed.sourceAbsPath, 'utf8')), c.destRelPath).toBe(
+        await fsp.readFile(c.sourceAbsPath, 'utf8'),
       );
     }
   });

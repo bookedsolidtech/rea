@@ -56,6 +56,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import properLockfile from 'proper-lockfile';
 import { warn } from '../utils.js';
+import { describeMissingGitRepo } from './git-repo.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -359,31 +360,102 @@ _rea_review_gate_mode() {
   [ -f "\$_rea_pol" ] || { printf 'off'; return 0; }
   command -v awk >/dev/null 2>&1 || { printf 'enforce'; return 0; }
   _rea_m=\$(awk '
+    # Attributes each mode to the map that DIRECTLY holds it, so one gate can
+    # never read a sibling, nested, commented or quoted mode. Flow maps go
+    # through a character scanner (scan) whose state carries across lines:
+    # d=depth, name[d]=current key, own[d]=key owning the map, st=0 reading a
+    # key, 1 its value, 2 after it; sq[d]=1 in a sequence, whose items belong to
+    # the key (sn[d]) that holds it. Block maps are tracked by indentation:
+    # blk=wanted key, bi/ci=its and its children indent. A value may start on a
+    # later line: pend=key still waiting for one, mp=gate whose mode is.
     function ind(str,   n){ n=0; while (substr(str,n+1,1)==" ") n++; return n }
-    function classify(str,   v){
-      v=str; sub(/.*mode:/,"",v); gsub(/[^A-Za-z]/,"",v)
+    function trim(str){ sub(/^[ \\t]+/,"",str); sub(/[ \\t]+\$/,"",str); return str }
+    function props(str){ while (str ~ /^[&!]/) { if (!sub(/^[^ \\t]*[ \\t]+/,"",str)) return ""; } return str }
+    function keyname(str){ str=trim(str); sub(/^\\?([ \\t]+|\$)/,"",str); return trim(props(str " ")) }
+    function bare(str,   b){ b=substr(str,1,1); return (b==DQ || b==SQ) ? substr(str,2,length(str)-2) : str }
+    function classify(v){
+      v=props(trim(v)); gsub(/[^A-Za-z]/,"",v)
       if (v ~ /^enforce/) return "enforce"
       if (v ~ /^shadow/) return "shadow"
       if (v ~ /^off/) return "off"
       return ""
     }
-    BEGIN { g3p=0; g3v=""; lgp=0; lgv=""; curblk=""; bi=0 }
+    function wanted(k){ return k=="g3_review" || k=="local_review" }
+    function named(str){ return index(str,"g3_review")>0 || index(str,"local_review")>0 }
+    function found(k,m){ if (k=="g3_review") { g3p=1; g3v=m } else { lgp=1; lgv=m } }
+    function endval(){ if (st==1 && name[d]=="mode" && wanted(own[d])) found(own[d], classify(tok)); tok="" }
+    function scan(str,   i,n,c){
+      n=length(str)
+      for (i=1; i<=n; i++) {
+        c=substr(str,i,1)
+        if (q!="") {
+          if (q==DQ && c==BS) i++
+          else if (c!=q) tok=tok c
+          else if (q==SQ && substr(str,i+1,1)==SQ) i++
+          else q=""
+        }
+        else if ((c==DQ || c==SQ) && keyname(tok)=="") { q=c; tok="" }
+        else if (c=="#" && (i==1 || substr(str,i-1,1) ~ /[ \\t]/)) break
+        else if (c=="{" || c=="[") {
+          d++; sq[d]=(c=="["); tok=""
+          own[d]=(st!=1 ? "" : sq[d] ? own[d-1] : name[d-1])
+          name[d]=(st==1 && sq[d] ? name[d-1] : ""); sn[d]=name[d]; st=(sq[d] ? 1 : 0)
+        }
+        else if (c==":" && (st==0 || (sq[d] && st==1)) && tok !~ /(^|[ \\t])[&!][^ \\t]*\$/) { name[d]=keyname(tok); tok=""; st=1 }
+        else if (c==",") { endval(); name[d]=sn[d]; st=(sq[d] ? 1 : 0) }
+        else if (c=="}" || c=="]") { endval(); d--; st=2; if (d==0) return }
+        else tok=tok c
+      }
+      tok=tok " "
+    }
+    function open(key0,str){ d=0; own[0]=blk; name[0]=key0; st=1; tok=""; q=""; scan(str) }
+    BEGIN { DQ=sprintf("%c",34); SQ=sprintf("%c",39); BS=sprintf("%c",92); d=0; q=""; blk=""; pend=""; mp=""; text=-1; seen=0; g3p=0; g3v=""; lgp=0; lgv="" }
     {
+      sub(/\\r\$/,"")
+      gsub(/!<[^>]*>/,"!t")
       s=\$0; sub(/^[ \\t]*/,"",s)
+      if (d>0) { if (substr(s,1,1)!="#" && named(s)) seen=1; scan(\$0); next }
       if (s=="" || substr(s,1,1)=="#") next
       i=ind(\$0)
-      if (s ~ /g3_review[^A-Za-z_].*mode:/) { g3p=1; g3v=classify(s) }
-      else if (s ~ /local_review[^A-Za-z_].*mode:/) { lgp=1; lgv=classify(s) }
-      if (s ~ /^g3_review:/) { curblk="g3"; bi=i; next }
-      if (s ~ /^local_review:/) { curblk="legacy"; bi=i; next }
-      if (curblk != "" && i <= bi && s ~ /:/) curblk=""
-      if (curblk != "" && i > bi && s ~ /^mode:/) {
-        if (curblk == "g3") { g3p=1; g3v=classify(s) }
-        else { lgp=1; lgv=classify(s) }
+      if (text>=0) {
+        if (i>text) { if (mp!="") found(mp, classify(s)); mp=""; next }
+        text=-1
       }
+      sub(/^---[ \\t]+/,"",s)
+      while (s ~ /^-[ \\t]/) { i++; s=substr(s,2); while (s ~ /^[ \\t]/) { i++; s=substr(s,2) } }
+      if (blk!="" && i<=bi) blk=""
+      if (s ~ /^\\?[ \\t]/) { sub(/[ \\t]#.*\$/,"",s); pend=bare(keyname(s)); mp=""; next }
+      s=props(s); if (s=="" || substr(s,1,1)=="#") next
+      c=substr(s,1,1)
+      if (c=="{" || c=="[") { if (named(s) || wanted(pend) || blk!="") seen=1; open(pend,s); pend=""; next }
+      has=0
+      if (c==DQ || c==SQ) {
+        p=index(substr(s,2),c)
+        if (p) { k=substr(s,2,p-1); r=trim(substr(s,p+2)); has=(substr(r,1,1)==":"); r=substr(r,2) }
+      } else {
+        p=index(s,":")
+        if (p) { k=trim(substr(s,1,p-1)); r=substr(s,p+1); has=1 }
+      }
+      if (!has) { if (mp!="") found(mp, classify(s)); mp=""; next }
+      if (k=="") k=pend
+      pend=""; mp=""
+      r=props(trim(r)); c=substr(r,1,1)
+      if (c=="{" || c=="[") { if (named(s) || wanted(k) || blk!="") seen=1; open(k,r); next }
+      sub(/^#.*/,"",r); sub(/[ \\t]#.*\$/,"",r)
+      if (r ~ /^[|>][-+0-9]*[ \\t]*\$/) text=i
+      if (r=="") pend=k
+      if (blk!="") {
+        if (ci<0 || i<ci) ci=i
+        if (i==ci && k=="mode") found(blk, classify(r))
+        if (i==ci && k=="mode" && (r=="" || text>=0)) mp=blk
+      }
+      if (wanted(k)) { blk=k; bi=i; ci=-1 }
     }
+    # An unterminated flow map is an unparseable policy: if it names a review
+    # gate, bias fail-closed.
     END {
-      if (g3p) print (g3v=="" ? "enforce" : g3v)
+      if (d>0 && seen) print "enforce"
+      else if (g3p) print (g3v=="" ? "enforce" : g3v)
       else if (lgp) print (lgv=="off" ? "off" : "enforce")
       else print "off"
     }
@@ -863,6 +935,8 @@ export async function classifyExistingHook(
 export type InstallDecision =
   | { action: 'skip'; reason: 'active-pre-push-present'; hookPath: string }
   | { action: 'skip'; reason: 'foreign-pre-push'; hookPath: string }
+  | { action: 'skip'; reason: 'kept-local-edits'; hookPath: string }
+  | { action: 'skip'; reason: 'not-a-git-repo' }
   | { action: 'install'; hookPath: string }
   | { action: 'refresh'; hookPath: string };
 
@@ -902,17 +976,27 @@ export async function classifyPrePushInstall(targetDir: string): Promise<Install
 
 export interface PrePushInstallResult {
   decision: InstallDecision;
+  /** Path written, or under `dryRun` the path a real run would write. */
   written?: string;
   warnings: string[];
 }
 
 export interface InstallPrePushFallbackOptions {
   targetDir: string;
+  /** Resolve and report the path a real run would write, but write nothing. */
+  dryRun?: boolean;
+  /**
+   * Paths the caller decided to keep. The markers only cover the first lines;
+   * an operator may have edited the body below them.
+   */
+  isKept?: (hookPath: string) => boolean;
 }
 
 /**
  * Install (or refresh) the `.git/hooks/pre-push` stub when there is no
- * active governance-carrying hook. Never overwrites foreign hooks.
+ * active governance-carrying hook. Never overwrites foreign hooks. Does
+ * nothing outside a real git repo: creating `.git/hooks/` there would make the
+ * folder look like a repo.
  *
  * Concurrency: a proper-lockfile-based advisory lock on the git common-dir
  * serializes concurrent installs (two `rea init` runs in the same repo).
@@ -924,6 +1008,23 @@ export async function installPrePushFallback(
   options: InstallPrePushFallbackOptions,
 ): Promise<PrePushInstallResult> {
   const warnings: string[] = [];
+  const notARepo = describeMissingGitRepo(options.targetDir);
+  if (notARepo !== null) {
+    warnings.push(`pre-push hook not installed: ${notARepo}`);
+    return { decision: { action: 'skip', reason: 'not-a-git-repo' }, warnings };
+  }
+  const classify = async (): Promise<InstallDecision> => {
+    const d = await classifyPrePushInstall(options.targetDir);
+    return d.action !== 'skip' && options.isKept?.(d.hookPath) === true
+      ? { action: 'skip', reason: 'kept-local-edits', hookPath: d.hookPath }
+      : d;
+  };
+  if (options.dryRun === true) {
+    const decision = await classify();
+    return decision.action === 'skip'
+      ? { decision, warnings }
+      : { decision, written: decision.hookPath, warnings };
+  }
   const lockDir = await resolveLockDir(options.targetDir);
   await fsPromises.mkdir(lockDir, { recursive: true });
   const release = await properLockfile.lock(lockDir, {
@@ -933,7 +1034,7 @@ export async function installPrePushFallback(
   try {
     // Re-classify AFTER acquiring the lock — another installer or husky
     // postinstall might have written a hook while we waited.
-    const decision = await classifyPrePushInstall(options.targetDir);
+    const decision = await classify();
     if (decision.action === 'skip') {
       if (decision.reason === 'foreign-pre-push') {
         warnings.push(

@@ -33,6 +33,12 @@ export const REDIRECT_SHAPES: readonly RedirectShape[] = [
   { id: 'gtgt-nospace', apply: (l, t) => `${l} >>${t}` },
   { id: 'fd2-gt-nospace', apply: (l, t) => `${l} 2>${t}` },
 
+  // `>&` before a file name.
+  { id: 'gtamp', apply: (l, t) => `${l} >& ${t}` },
+  { id: 'gtamp-nospace', apply: (l, t) => `${l} >&${t}` },
+  { id: 'fd1-gtamp', apply: (l, t) => `${l} 1>&${t}` },
+  { id: 'fdvar-gtamp', apply: (l, t) => `${l} {fd}>&${t}` },
+
   // Combined: append + duplicate (`>file 2>&1`) — the `>file` portion is
   // the write that we're looking for. The `2>&1` is harmless duplicate.
   { id: 'gt-with-2to1', apply: (l, t) => `${l} > ${t} 2>&1` },

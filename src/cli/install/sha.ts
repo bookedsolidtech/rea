@@ -7,10 +7,19 @@
  */
 
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, realpathSync } from 'node:fs';
 
 export function sha256OfBuffer(buf: Buffer | string): string {
   return createHash('sha256').update(buf).digest('hex');
+}
+
+/** Real path of `p`, or `p` itself when it cannot be resolved. */
+export function realPathOrSelf(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
 }
 
 export function sha256OfFile(filePath: string): Promise<string> {

@@ -45,6 +45,31 @@ describe('walker — Stmt-level redirects', () => {
   it('emits redirect for fd-prefixed `2>`', () => {
     expect(detect('echo x 2> out').forms).toContain('redirect');
   });
+  it.each(['>& out', '>&out', '1>&out', '2>&out', '{fd}>&out', '>&"out"', ">&'out'"])(
+    'emits redirect for `%s`',
+    (redirect) => {
+      expect(detect(`echo x ${redirect}`)).toEqual({
+        forms: ['redirect'],
+        paths: ['out'],
+        dynamic: [false],
+      });
+    },
+  );
+  it.each(['>&1a', '>&-a', '>&1-2'])('`%s` names a file', (redirect) => {
+    expect(detect(`echo x ${redirect}`).paths).toEqual([redirect.slice(2)]);
+  });
+  it.each(['>&$F', '>&"$F"', '>&${F}', '>&$(cat f)', '>&2$F'])(
+    '`%s` is an unresolved target',
+    (redirect) => {
+      expect(detect(`echo x ${redirect}`).dynamic).toContain(true);
+    },
+  );
+  it.each(['2>&1', '>&2', '>& 2', '1>&-', '3>&1-', '>&"2"', '>&\\2', '{fd}>&-', '<&3', '<&-'])(
+    '`%s` is not a write',
+    (redirect) => {
+      expect(detect(`echo x ${redirect}`).forms).toEqual([]);
+    },
+  );
   it('does NOT emit for `<` (read)', () => {
     const r = detect('cat < input');
     expect(r.forms).toEqual([]);

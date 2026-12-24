@@ -18,6 +18,8 @@
  * generated/managed differently): `.claude/settings.json`,
  * `.claude/settings.local.json`. Everything else under `.claude/hooks/`,
  * `.claude/agents/`, `.claude/commands/` must match canonical.
+ * `.claude/skills/` is shared with user skills, so only the files `spine/`
+ * ships are compared there.
  */
 
 import { execSync } from 'node:child_process';
@@ -30,7 +32,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 /**
- * @typedef {{ canonical: string, dogfood: string }} Pair
+ * @typedef {{ canonical: string, dogfood: string, shared?: boolean }} Pair
  * @typedef {{ pair: Pair, ok: boolean, diff: string }} DriftResult
  */
 
@@ -38,13 +40,29 @@ const PAIRS = [
   { canonical: 'hooks', dogfood: '.claude/hooks' },
   { canonical: 'agents', dogfood: '.claude/agents' },
   { canonical: 'commands', dogfood: '.claude/commands' },
-  // Process-spine skills payload. Source dir is `spine/`; install target
-  // (and dogfood mirror) is the rea-owned subdir `.claude/skills/rea/` (NOT
-  // the bare, shared `.claude/skills/` root). Same byte-identity invariant
-  // as the other payloads — the dogfood `.claude/skills/rea/` MUST be a
-  // byte-for-byte mirror of `spine/`.
-  { canonical: 'spine', dogfood: '.claude/skills/rea' },
+  // Process-spine skills. `shared`: the dogfood directory also holds skills
+  // rea does not ship, so extra entries there are not drift.
+  { canonical: 'spine', dogfood: '.claude/skills', shared: true },
 ];
+
+/**
+ * One-way comparison: every canonical file must exist, byte-identical, in the
+ * dogfood directory. Files present only in the dogfood directory are ignored.
+ *
+ * @param {string} canonicalAbs @param {string} dogfoodAbs @returns {string[]}
+ */
+function sharedPairDrift(canonicalAbs, dogfoodAbs) {
+  const problems = [];
+  for (const entry of fs.readdirSync(canonicalAbs, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const abs = path.join(entry.parentPath ?? entry.path, entry.name);
+    const rel = path.relative(canonicalAbs, abs);
+    const mirror = path.join(dogfoodAbs, rel);
+    if (!fs.existsSync(mirror)) problems.push(`missing from dogfood: ${rel}`);
+    else if (!fs.readFileSync(abs).equals(fs.readFileSync(mirror))) problems.push(`differs: ${rel}`);
+  }
+  return problems;
+}
 
 /** @param {Pair} pair @returns {DriftResult} */
 function checkPair(pair) {
@@ -56,6 +74,11 @@ function checkPair(pair) {
   }
   if (!fs.existsSync(dogfoodAbs)) {
     return { pair, ok: false, diff: `dogfood missing: ${dogfoodAbs}` };
+  }
+
+  if (pair.shared) {
+    const problems = sharedPairDrift(canonicalAbs, dogfoodAbs);
+    return { pair, ok: problems.length === 0, diff: problems.join('\n') };
   }
 
   try {
