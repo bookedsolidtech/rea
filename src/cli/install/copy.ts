@@ -80,6 +80,12 @@ import { PKG_ROOT, warn } from '../utils.js';
 export interface CopyOptions {
   force: boolean;
   yes: boolean;
+  /**
+   * Repo-relative POSIX paths of the symlinks `findSkillLinks` reported. The
+   * copy leaves each one, and everything behind it, alone. Any other symlink
+   * is still refused.
+   */
+  skipLinks?: ReadonlySet<string>;
 }
 
 export interface CopyResult {
@@ -92,10 +98,9 @@ export interface CopyResult {
  * Payload directories `rea init` copies into `.claude/`. Each mapping names
  * a source directory under `PKG_ROOT` and its install target subdirectory
  * under `.claude/`. The two names are usually identical (`hooks` → `hooks`),
- * but the spine payload deliberately diverges — `spine/` installs to the
- * rea-owned subdir `.claude/skills/rea/` (NOT the bare, shared
- * `.claude/skills/` root) so it carries its own version-pin + drift scope
- * and never collides with a user's own skills. Mirrors the DirMapping
+ * but `spine/` installs to `.claude/skills/`, which is shared with the
+ * operator's own skills. The copy walks the package tree, so only files rea
+ * ships are ever read, compared or written there. Mirrors the DirMapping
  * set in `install/canonical.ts` (which drives the manifest + upgrade +
  * doctor-drift surfaces).
  */
@@ -112,12 +117,11 @@ const COPY_DIRS: readonly CopyMapping[] = [
   { src: 'hooks', dst: 'hooks', executable: true },
   { src: 'commands', dst: 'commands', executable: false },
   { src: 'agents', dst: 'agents', executable: false },
-  // Process-spine skills — `spine/` → `.claude/skills/rea/` (rea-owned
-  // subdir, not the shared `.claude/skills/` root). Same copy/skip/
-  // overwrite conflict policy as the other payloads, so re-running `rea
-  // init` under `--yes` skips existing spine files (never a silent
-  // overwrite of a consumer edit) and byte-identical output is preserved.
-  { src: 'spine', dst: 'skills/rea', executable: false },
+  // Process-spine skills — `spine/<name>/SKILL.md` →
+  // `.claude/skills/<name>/SKILL.md`, the only layout Claude Code loads.
+  // Same conflict policy as the other payloads: `--yes` keeps an existing
+  // file, including a user skill that happens to share a name.
+  { src: 'spine', dst: 'skills', executable: false },
 ];
 
 /**
@@ -467,6 +471,9 @@ async function walkAndCopy(
     warn(`packaged directory missing: ${src} — skipping ${mapping.src} copy`);
     return;
   }
+  const isSkippedLink = (abs: string): boolean =>
+    options.skipLinks?.has(relClaude(targetDir, abs).split(path.sep).join('/')) === true;
+  if (isSkippedLink(dst)) return;
   await assertSafeDirectory(ctx.resolvedRoot, dst);
   await ensureDir(dst);
 
@@ -475,6 +482,7 @@ async function walkAndCopy(
     const srcPath = path.join(src, entry.name);
     const dstPath = path.join(dst, entry.name);
     const relPath = relClaude(targetDir, dstPath);
+    if (isSkippedLink(dstPath)) continue;
 
     if (entry.isDirectory()) {
       // Recurse into subdirectories (e.g. hooks/_lib/).
@@ -484,6 +492,7 @@ async function walkAndCopy(
       for (const sub of subEntries) {
         const subSrc = path.join(srcPath, sub.name);
         const subDst = path.join(dstPath, sub.name);
+        if (isSkippedLink(subDst)) continue;
         if (sub.isDirectory()) {
           // Two levels of recursion is enough for the current layout; anything
           // deeper is a design smell worth failing loudly on.

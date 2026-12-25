@@ -740,6 +740,13 @@ describe('0.43.0 — detectTargetState', () => {
     expect(state.huskyDirPresent).toBe(false);
   });
 
+  it('reports gitRepoPresent: false for a `.git` git itself would reject', async () => {
+    const dir = await makeScratch();
+    cleanup.push(dir);
+    await fs.mkdir(path.join(dir, '.git', 'hooks'), { recursive: true });
+    expect(detectTargetState(dir).gitRepoPresent).toBe(false);
+  });
+
   it('reports huskyDirPresent: true when .husky/ exists', async () => {
     const dir = await makeScratch();
     cleanup.push(dir);

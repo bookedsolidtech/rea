@@ -129,8 +129,12 @@ describe('BODY_TEMPLATE — path-with-spaces portability (Fix A / 0.12.0)', () =
     // post-body extension-fragment chaining; 0.13.2 wraps the dispatch in
     // a subshell `(...)` so the `set --` rewrite of $@ does NOT bleed into
     // the parent shell where the fragment loop runs.
-    expect(body).toMatch(/set -- "\$\{REA_CLI_ROOT\}\/node_modules\/\.bin\/rea" hook push-gate "\$@"/);
-    expect(body).toMatch(/set -- node "\$\{REA_CLI_ROOT\}\/dist\/cli\/index\.js" hook push-gate "\$@"/);
+    expect(body).toMatch(
+      /set -- "\$\{REA_CLI_ROOT\}\/node_modules\/\.bin\/rea" hook push-gate "\$@"/,
+    );
+    expect(body).toMatch(
+      /set -- node "\$\{REA_CLI_ROOT\}\/dist\/cli\/index\.js" hook push-gate "\$@"/,
+    );
     // 0.13.2: rea body invoked via `exec "$@"` inside a subshell, with
     // status captured via `$?` after the subshell exits. The $@ rewrite
     // is scoped to the subshell so the fragment loop's `"$@"` still
@@ -162,7 +166,9 @@ describe('BODY_TEMPLATE — path-with-spaces portability (Fix A / 0.12.0)', () =
     // consumer's unrelated app with `hook push-gate` instead of REA. The
     // dogfood arm must require a rea-specific package.json signal too.
     const body = fallbackHookContent();
-    expect(body).toMatch(/grep -q '"name": \*"@bookedsolid\/rea"' "\$\{REA_CLI_ROOT\}\/package\.json"/);
+    expect(body).toMatch(
+      /grep -q '"name": \*"@bookedsolid\/rea"' "\$\{REA_CLI_ROOT\}\/package\.json"/,
+    );
     expect(body).toMatch(
       /\[ -f "\$\{REA_CLI_ROOT\}\/dist\/cli\/index\.js" \] && \[ -f "\$\{REA_CLI_ROOT\}\/package\.json" \]/,
     );
@@ -170,7 +176,9 @@ describe('BODY_TEMPLATE — path-with-spaces portability (Fix A / 0.12.0)', () =
 
   it('shipped husky body delegates via `set --` arms identically to the fallback', () => {
     const husky = huskyHookContent();
-    expect(husky).toMatch(/set -- "\$\{REA_CLI_ROOT\}\/node_modules\/\.bin\/rea" hook push-gate "\$@"/);
+    expect(husky).toMatch(
+      /set -- "\$\{REA_CLI_ROOT\}\/node_modules\/\.bin\/rea" hook push-gate "\$@"/,
+    );
     // 0.13.2: rea body invoked via `exec "$@"` inside a subshell so post-body
     // extension-fragment chaining sees git's original argv.
     expect(husky).toMatch(/exec\s+"\$@"/);
@@ -190,8 +198,8 @@ describe('BODY_TEMPLATE — path-with-spaces portability (Fix A / 0.12.0)', () =
     expect(body).toMatch(/command -v awk >\/dev\/null 2>&1 \|\| \{ printf 'enforce'; return 0; \}/);
     // round-55: presence/precedence detection — g3_review present is
     // authoritative; local_review only consulted when g3 is absent.
-    expect(body).toMatch(/if \(s ~ \/g3_review\[\^A-Za-z_\]\.\*mode:\/\) \{ g3p=1; g3v=classify\(s\) \}/);
-    expect(body).toMatch(/else if \(s ~ \/local_review\[\^A-Za-z_\]\.\*mode:\/\) \{ lgp=1; lgv=classify\(s\) \}/);
+    // Behaviour is covered in __tests__/hooks/_lib/gate-mode-awk.test.ts.
+    expect(body).toContain('if (k=="g3_review") { g3p=1; g3v=m } else { lgp=1; lgv=m }');
     expect(body).toMatch(/if \(g3p\) print \(g3v=="" \? "enforce" : g3v\)/);
     expect(body).toMatch(/else if \(lgp\) print \(lgv=="off" \? "off" : "enforce"\)/);
     expect(body).toMatch(/else print "off"/);
@@ -1019,7 +1027,10 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
       const r = await execFileAsync(hookPath, ['origin', 'git@example:r.git'], {
         cwd: repoDir,
       }).catch((e: { code?: number; stderr?: string }) => e);
-      return { code: (r as { code?: number }).code ?? 0, stderr: (r as { stderr?: string }).stderr ?? '' };
+      return {
+        code: (r as { code?: number }).code ?? 0,
+        stderr: (r as { stderr?: string }).stderr ?? '',
+      };
     } finally {
       await fs.rm(repoDir, { recursive: true, force: true });
     }
@@ -1086,8 +1097,8 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
   // `--operation` form and the bare-retry form (the retry is what tier 3 sees).
   const TOO_OLD_NO_PREFLIGHT = [
     '#!/bin/sh',
-    "case \"$1\" in",
-    "  preflight) echo \"error: unknown command 'preflight'\" >&2; exit 1 ;;",
+    'case "$1" in',
+    '  preflight) echo "error: unknown command \'preflight\'" >&2; exit 1 ;;',
     '  hook) exit 0 ;;',
     'esac',
     'exit 0',
@@ -1294,7 +1305,7 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
     // never block a push even in a gate-active repo.
     const alwaysUnknownOption = [
       '#!/bin/sh',
-      "case \"$1\" in",
+      'case "$1" in',
       '  preflight) echo "error: unknown option" >&2; exit 1 ;;',
       '  hook) exit 0 ;;',
       'esac',
@@ -1331,7 +1342,10 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
       const r = await execFileAsync(hookPath, ['origin', 'git@example:r.git'], {
         cwd: repoDir,
       }).catch((e: { code?: number; stderr?: string }) => e);
-      return { code: (r as { code?: number }).code ?? 0, stderr: (r as { stderr?: string }).stderr ?? '' };
+      return {
+        code: (r as { code?: number }).code ?? 0,
+        stderr: (r as { stderr?: string }).stderr ?? '',
+      };
     } finally {
       await fs.rm(repoDir, { recursive: true, force: true });
     }
@@ -1340,7 +1354,7 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
   const OK_STUB = '#!/bin/sh\nexit 0\n'; // preflight + push-gate both pass
   const TOO_OLD_STUB = [
     '#!/bin/sh',
-    "case \"$1\" in preflight) echo \"error: unknown command 'preflight'\" >&2; exit 1 ;; hook) exit 0 ;; esac",
+    'case "$1" in preflight) echo "error: unknown command \'preflight\'" >&2; exit 1 ;; hook) exit 0 ;; esac',
     'exit 0',
     '',
   ].join('\n');
@@ -1543,7 +1557,14 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
 // canonical BODY_TEMPLATE (round-32 F1): an older resolved `rea` that rejects
 // `--operation` must not hard-block the push.
 describe('templates/pre-push.local-first.sh — --operation compat-fallback (round-34 F2)', () => {
-  const TEMPLATE = path.resolve(__dirname, '..', '..', '..', 'templates', 'pre-push.local-first.sh');
+  const TEMPLATE = path.resolve(
+    __dirname,
+    '..',
+    '..',
+    '..',
+    'templates',
+    'pre-push.local-first.sh',
+  );
 
   async function runTemplate(stub: string): Promise<{ code: number; stderr: string }> {
     const repoDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rea-tmpl-')));
@@ -1600,7 +1621,7 @@ describe('templates/pre-push.local-first.sh — --operation compat-fallback (rou
   it('F2: a CLI with no `preflight` at all → FAIL OPEN (exit 0)', async () => {
     const stub = [
       '#!/bin/sh',
-      "case \"$1\" in preflight) echo \"error: unknown command 'preflight'\" >&2; exit 1 ;; esac",
+      'case "$1" in preflight) echo "error: unknown command \'preflight\'" >&2; exit 1 ;; esac',
       'exit 0',
       '',
     ].join('\n');

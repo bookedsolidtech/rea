@@ -74,9 +74,15 @@ jobs:
         run: pnpm type-check
 
   test:
-    name: Test
+    name: Test (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The full suite no longer fits one 15-minute job. Together the two
+    # halves run every test file once.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Checkout
         # pin: actions/checkout v4.1.7
@@ -111,7 +117,7 @@ jobs:
           # expensive for the dev inner loop). CI enables them so the
           # packaging regressions they catch are gated on every PR.
           RUN_PACK_TESTS: '1'
-        run: pnpm test
+        run: pnpm run test --shard=${{ matrix.shard }}/2
 
   build:
     name: Build

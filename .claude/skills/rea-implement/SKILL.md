@@ -1,18 +1,14 @@
 ---
-name: implement
+name: rea-implement
 description: "Execute ONE ticket at a time in a clean context, built against the spec, then close it with recorded evidence via rea tasks (evidence BEFORE complete). Clears context between tickets to stay in the smart zone. If a rea gate, drift-check, or HALT fires, PARKS the work as an artifact awaiting a verdict — never bypasses, never prompts mid-run."
 argument-hint: "<ticket id>"
 allowed-tools:
-  - Read
-  - Write
-  - Edit
-  - Bash
-  - Agent
+  - Bash(rea tasks:*)
 ---
 
-# implement — Build One Ticket, Clean Context, Verified Close
+# rea-implement — Build One Ticket, Clean Context, Verified Close
 
-`implement` is the *build* stage of the spine. It executes **one ticket at a time**, in a clean context, against the spec — and closes the ticket only with recorded evidence. It is the workhorse; the discipline that makes it work is *smallness and freshness*.
+`rea-implement` is the *build* stage of the spine. It executes **one ticket at a time**, in a clean context, against the spec — and closes the ticket only with recorded evidence. It is the workhorse; the discipline that makes it work is *smallness and freshness*.
 
 ## One ticket, one clean context
 
@@ -29,7 +25,7 @@ rea tasks activate T-0004
 
 ## The degrade case
 
-If you arrived here directly from `grill`'s degrade branch — a single smart-zone task with no spec — just do the work and verify it. The ceremony is proportional to the work; a trivial fix does not need a spec to point at. Everything below about evidence-before-close still applies.
+If you arrived here directly from `rea-grill`'s degrade branch — a single smart-zone task with no spec — just do the work and verify it. The ceremony is proportional to the work; a trivial fix does not need a spec to point at. Everything below about evidence-before-close still applies.
 
 ## Verify, then close — evidence before complete
 
@@ -48,7 +44,7 @@ Evidence is a real artifact: test output, a verify-run transcript, a render or s
 
 ## Gates and HALT — PARK, never bypass (non-negotiable)
 
-Skills orchestrate; hooks gate. `implement` drives work up to the gates and **stops at them.** It must never route the agent around a rea hook, a gate, the drift-check, or HALT.
+Skills orchestrate; hooks gate. `rea-implement` drives work up to the gates and **stops at them.** It must never route the agent around a rea hook, a gate, the drift-check, or HALT.
 
 When a gate refuses, a drift-check fails, or HALT is active:
 
@@ -60,8 +56,8 @@ A gate that stops you is the system working, not an obstacle. The parked artifac
 
 ## Handoff
 
-When a ticket closes with evidence, the implementation is ready for `code-review` — a fresh-eyes pass against the spec. Then move to the next unblocked ticket in its own clean context.
+When a ticket closes with evidence, the implementation is ready for `rea-code-review` — a fresh-eyes pass against the spec. Then move to the next unblocked ticket in its own clean context.
 
 ## Boundaries
 
-`implement` writes code and evidence and drives `rea tasks`. It does not modify `.rea/policy.yaml`, HALT, hooks, or gate configuration under any circumstance. Enforcement is the hooks' job; `implement`'s job is to build the ticket and prove it works — or park it when a gate says wait.
+`rea-implement` writes code and evidence and drives `rea tasks`. It does not modify `.rea/policy.yaml`, HALT, hooks, or gate configuration under any circumstance. Enforcement is the hooks' job; `rea-implement`'s job is to build the ticket and prove it works — or park it when a gate says wait.

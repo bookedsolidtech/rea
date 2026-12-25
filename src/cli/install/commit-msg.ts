@@ -24,6 +24,7 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { PKG_ROOT, warn } from '../utils.js';
+import { describeMissingGitRepo } from './git-repo.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -143,7 +144,7 @@ async function writeExecutable(src: string, dst: string): Promise<void> {
 
 /**
  * Install the commit-msg hook into the consumer project at `targetDir`.
- * Requires `targetDir/.git` to exist (not a bare clone). The husky copy is
+ * Requires `targetDir` to be the root of a real git working tree. The husky copy is
  * best-effort and only runs if `.husky/` is already a directory.
  */
 export async function installCommitMsgHook(targetDir: string): Promise<CommitMsgInstallResult> {
@@ -154,9 +155,9 @@ export async function installCommitMsgHook(targetDir: string): Promise<CommitMsg
     return result;
   }
 
-  const gitDir = path.join(targetDir, '.git');
-  if (!fs.existsSync(gitDir)) {
-    result.warnings.push('.git/ not found — skipping commit-msg install (not a git repo?)');
+  const notARepo = describeMissingGitRepo(targetDir);
+  if (notARepo !== null) {
+    result.warnings.push(`commit-msg hook not installed: ${notARepo}`);
     return result;
   }
 
@@ -165,13 +166,26 @@ export async function installCommitMsgHook(targetDir: string): Promise<CommitMsg
   // so that section-scoped keys (`[worktree]`, `[alias]`, `[includeIf]`,
   // `[include]` files) are resolved the way git itself resolves them. Any
   // other approach (finding #9) is section-blind.
-  let hooksDir = path.join(gitDir, 'hooks');
+  let hooksDir: string;
   const configuredHooksPath = await readHooksPathFromGit(targetDir);
   if (configuredHooksPath !== null) {
     hooksDir = path.isAbsolute(configuredHooksPath)
       ? configuredHooksPath
       : path.join(targetDir, configuredHooksPath);
     result.warnings.push(`git core.hooksPath is set — installing to ${hooksDir}`);
+  } else {
+    // `.git` is a FILE in linked worktrees, submodules and --separate-git-dir
+    // checkouts, so `<target>/.git/hooks` cannot be created there. Ask git.
+    try {
+      const { stdout } = await execFileAsync(
+        'git',
+        ['-C', targetDir, 'rev-parse', '--git-path', 'hooks'],
+        { encoding: 'utf8' },
+      );
+      hooksDir = path.resolve(targetDir, stdout.trim());
+    } catch {
+      hooksDir = path.join(targetDir, '.git', 'hooks');
+    }
   }
 
   const gitHookPath = path.join(hooksDir, 'commit-msg');

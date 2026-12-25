@@ -14,32 +14,36 @@ every boundary so a clean context window can always resume.
 
 | Stage | Skill | What it does |
 |---|---|---|
-| align | **grill** | Interview the operator until goal, scope, constraints, and done-definition are shared; record decisions durably. |
-| align (fuzzy) | **wayfinder** | For large/uncertain work: chart a map of decision-tickets vs implementation-tickets, fan out research, run throwaway prototypes, schedule tickets mid-session. |
-| spec | **to-spec** | Compress the aligned discussion into ONE durable spec document. |
-| slice | **to-tickets** | Cut the spec into context-window-sized tickets with blocking dependencies. |
-| implement | **implement** | Build ONE ticket at a time in a clean context, against the spec; close with recorded evidence. |
-| review | **code-review** | Fresh-eyes review against the spec and house standards. Prose-aware. |
+| align | **rea-grill** | Interview the operator until goal, scope, constraints, and done-definition are shared; record decisions durably. |
+| align (fuzzy) | **rea-wayfinder** | For large/uncertain work: chart a map of decision-tickets vs implementation-tickets, fan out research, run throwaway prototypes, schedule tickets mid-session. |
+| spec | **rea-to-spec** | Compress the aligned discussion into ONE durable spec document. |
+| slice | **rea-to-tickets** | Cut the spec into context-window-sized tickets with blocking dependencies. |
+| implement | **rea-implement** | Build ONE ticket at a time in a clean context, against the spec; close with recorded evidence. |
+| review | **rea-code-review** | Fresh-eyes review against the spec and house standards. Prose-aware. |
 
 The flow, end to end:
 
 ```
-grill  OR  wayfinder      ← ALIGN: interview until shared understanding, recorded as artifacts
-   → to-spec              ← compress into one durable destination doc  (gated work HALTS here for ratification)
-      → to-tickets        ← slice into smart-zone units with blocking deps
-         → implement      ← build one ticket, clean context, evidence-before-close
-            → code-review ← fresh sub-agent checks work vs SPEC and vs STANDARDS
+rea-grill  OR  rea-wayfinder  ← ALIGN: interview until shared understanding, recorded as artifacts
+   → rea-to-spec              ← compress into one durable destination doc  (gated work HALTS here for ratification)
+      → rea-to-tickets        ← slice into smart-zone units with blocking deps
+         → rea-implement      ← build one ticket, clean context, evidence-before-close
+            → rea-code-review ← fresh sub-agent checks work vs SPEC and vs STANDARDS
                → human review
 ```
+
+Each skill installs to `.claude/skills/<name>/SKILL.md`, where Claude Code loads it; run one
+by typing `/rea-grill`, for example. The skills pre-approve only the `rea tasks` CLI. Every
+other tool they use follows your normal permission settings.
 
 ## Degrade to "just do it"
 
 The spine is not ceremony for its own sake. Over-processing a trivial change is the
 fastest way to make a team abandon process — so the spine **degrades**:
 
-- A **single smart-zone task** (a one-line fix, a rename) skips straight to `implement`.
-  `grill` says so itself and does not manufacture an interview.
-- `wayfinder` degrades to a single `grill` when the work turns out small.
+- A **single smart-zone task** (a one-line fix, a rename) skips straight to `rea-implement`.
+  `rea-grill` says so itself and does not manufacture an interview.
+- `rea-wayfinder` degrades to a single `rea-grill` when the work turns out small.
 
 Match the ceremony to the work. Big, fuzzy, expensive-if-wrong work earns the full spine;
 trivial work does not.
@@ -59,8 +63,8 @@ nothing ships without the gate it was waiting on.
 Two consequences worth stating plainly:
 
 - **Governance / HITL work stops at the spec.** For policy-gated work, the spine halts at
-  `to-spec` and waits for explicit human ratification — it does not auto-implement.
-- **A `pass` from `code-review` never launders past an authoritative gate.** The review is
+  `rea-to-spec` and waits for explicit human ratification — it does not auto-implement.
+- **A `pass` from `rea-code-review` never launders past an authoritative gate.** The review is
   a diagnosis for the queue, not an autonomous merge.
 
 ## The tracker

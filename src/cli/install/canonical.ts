@@ -109,20 +109,17 @@ export async function enumerateCanonicalFiles(
       source: 'command',
       mode: 0o644,
     },
-    // Process-spine skills. Source dir is `spine/`; install target is the
-    // rea-OWNED subdir `.claude/skills/rea/` — NOT the bare `.claude/skills/`
-    // root. `.claude/skills/` is a SHARED namespace (Claude Code operators
-    // drop their own skills there), and the spine ships GENERIC filenames
-    // (`implement.md`, `README.md`, …). Recording those under the bare root
-    // would make rea's manifest claim ownership of a colliding user file and
-    // later report it as drifted/removed-upstream. Namespacing to a
-    // rea-owned subdir keeps the spine's version-pin + drift scope isolated
-    // from user skills. Enumerated here so `rea init` records SHAs, `rea
-    // upgrade` classifies each spine file (new/unmodified/drifted/
-    // removed-upstream) and refreshes/version-pins it, and `rea doctor
-    // --drift` reports drift — all via the SAME machinery as commands/agents,
-    // no new mechanism.
-    { srcDir: path.join(pkgRoot, 'spine'), dstPrefix: '.claude/skills/rea', source: 'skill', mode: 0o644 },
+    // Process-spine skills. Claude Code loads a project skill only from
+    // `.claude/skills/<name>/SKILL.md`, so `spine/` mirrors that layout.
+    // `.claude/skills/` is SHARED with the operator's own skills. This walk
+    // reads the package, never the consumer's directory, so rea claims only
+    // the files it ships. The `rea-` prefix keeps the names from colliding.
+    {
+      srcDir: path.join(pkgRoot, 'spine'),
+      dstPrefix: '.claude/skills',
+      source: 'skill',
+      mode: 0o644,
+    },
     { srcDir: path.join(pkgRoot, '.husky'), dstPrefix: '.husky', source: 'husky', mode: 0o755 },
   ];
   const out: CanonicalFile[] = [];

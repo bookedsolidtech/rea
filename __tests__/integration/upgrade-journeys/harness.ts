@@ -202,14 +202,14 @@ export function hookInstalledAndRegistered(dir: string, hookFile: string): boole
   return registeredHookCommands(dir).some((cmd) => cmd.includes(hookFile));
 }
 
-/** Process-spine skills present under `.claude/skills/rea/` (excluding the
- *  README index, which is not a skill). */
+/** Process-spine skills Claude Code can load: the `rea-*` directories under
+ *  `.claude/skills/` that hold a `SKILL.md`. */
 export function spineSkillFiles(dir: string): string[] {
-  const skillsDir = path.join(dir, '.claude', 'skills', 'rea');
+  const skillsDir = path.join(dir, '.claude', 'skills');
   if (!fs.existsSync(skillsDir)) return [];
   return fs
     .readdirSync(skillsDir)
-    .filter((f) => f.endsWith('.md') && f.toLowerCase() !== 'readme.md');
+    .filter((n) => n.startsWith('rea-') && fs.existsSync(path.join(skillsDir, n, 'SKILL.md')));
 }
 
 // ---------------------------------------------------------------------------

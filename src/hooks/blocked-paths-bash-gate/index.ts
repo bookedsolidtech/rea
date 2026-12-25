@@ -49,6 +49,11 @@ import { appendAuditRecord, InvocationStatus, Tier } from '../../audit/append.js
 
 export interface BlockedPathsBashGateOptions {
   reaRoot?: string;
+  /**
+   * `--command-cwd`: the directory the command runs in, when this gate applies
+   * the policy of another project to it. Only simple writes then pass.
+   */
+  commandCwd?: string;
   stdinOverride?: string | Buffer;
   stderrWrite?: (s: string) => void;
 }
@@ -177,6 +182,7 @@ export async function runBlockedPathsBashGate(
   const verdict = runBlockedScan(
     {
       reaRoot,
+      ...(options.commandCwd !== undefined ? { commandCwd: options.commandCwd } : {}),
       commonRoot,
       siblingRoots: siblingRootsForScan,
       blockedPaths,

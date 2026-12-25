@@ -34,7 +34,7 @@
  *       "target_root": "/abs/path/to/repo",
  *       "bootstrap": false,
  *       "counts": { "created": 1, "modified": 3, "unchanged": 47,
- *                   "removed_upstream": 0 },
+ *                   "removed_upstream": 0, "kept": 1 },
  *       "files": [
  *         { "path": "hooks/foo.sh", "action": "modified",
  *           "old_sha": "…", "new_sha": "…", "diff": "--- …\n+++ …\n…" },
@@ -76,6 +76,12 @@ import { ensureReaGitignore } from './install/gitignore.js';
 import { manifestExists, readManifest } from './install/manifest-io.js';
 import { type ManifestEntry } from './install/manifest-schema.js';
 import { sha256OfBuffer, sha256OfFile } from './install/sha.js';
+import {
+  describeSkillLink,
+  findSkillLinks,
+  linkedSkillFiles,
+  type SkillLink,
+} from './install/skill-links.js';
 import { diffUnified, DIFF_TOO_LARGE_NOTICE } from './install/unified-diff.js';
 import { loadPolicy } from '../policy/loader.js';
 import { validateSettings } from '../config/settings-schema.js';
@@ -128,6 +134,10 @@ export interface UpgradeCheckFile {
   /** Set when the diff was suppressed for size. Operators inspect the
    *  files manually in this case. */
   diff_truncated?: boolean;
+  /** `true` when the file is locally modified, so a plain `rea upgrade`
+   *  leaves it alone and only `--force` (or an `--interactive` choice)
+   *  applies the change shown in `diff`. Omitted otherwise. */
+  kept?: true;
   /** Free-form notice the renderer should display alongside the file
    *  row (e.g. "removed-upstream — kept by default unless --force"). */
   note?: string;
@@ -165,8 +175,14 @@ export interface UpgradeCheckPlan {
     modified: number;
     unchanged: number;
     removed_upstream: number;
+    /** Subset of `modified` + `removed_upstream` that a plain `rea upgrade`
+     *  keeps because the file is locally modified. */
+    kept: number;
   };
   files: UpgradeCheckFile[];
+  /** Symlinks under `.claude/skills/`. `rea upgrade` skips the skill files
+   *  behind them, so those are listed here and not in `files` or `counts`. */
+  skipped_links: SkillLink[];
   /** 0.42.0 — schema-validation outcome on the merged settings.json
    *  the real `rea upgrade` would write. `null` when the synthetic
    *  settings classification did not produce a merged result (should
@@ -308,16 +324,16 @@ async function classifyOne(
     }
   }
 
-  // Manifest context is informational only. Pre-write we cannot
-  // distinguish auto-update from prompt-on-drift without re-running
-  // the interactive flow; both surface as `modified` here. The actual
-  // upgrade decision (auto vs prompt) is made by `runUpgrade`.
-  if (manifestEntry === undefined) {
-    file.note = 'no manifest entry — first observed on this run';
-  } else if (local.sha === manifestEntry.sha256) {
+  // Same rule as `classifyFiles` in upgrade.ts: only a match with the SHA rea
+  // recorded is auto-updated. Everything else is kept.
+  if (manifestEntry !== undefined && local.sha === manifestEntry.sha256) {
     file.note = 'auto-update — local matches last installed SHA';
   } else {
-    file.note = 'drift — interactive upgrade will prompt to overwrite or keep';
+    file.kept = true;
+    file.note =
+      manifestEntry === undefined
+        ? 'no manifest entry — `rea upgrade` keeps your version; `--force` replaces it'
+        : 'drift — `rea upgrade` keeps your version; `--force` replaces it';
   }
 
   return file;
@@ -520,8 +536,13 @@ async function classifyRemovedUpstream(
     path: entry.path,
     action: 'removed_upstream',
     old_sha: local.sha,
-    note: 'no longer shipped by rea — interactive upgrade defaults to keep; --force deletes',
+    note: 'no longer shipped by rea — `rea upgrade` deletes it; `--yes` keeps it',
   };
+  if (local.sha !== entry.sha256) {
+    file.kept = true;
+    file.note =
+      'no longer shipped by rea, but locally modified — `rea upgrade` keeps it; `--force` deletes';
+  }
   if (includeDiffs) {
     if (local.bytes.byteLength > CHECK_DIFF_SIZE_CAP_BYTES) {
       file.diff_truncated = true;
@@ -630,9 +651,16 @@ export async function computeUpgradeCheck(
   const canonicalByPath = new Map<string, CanonicalFile>();
   for (const c of canonicalFiles) canonicalByPath.set(c.destRelPath, c);
 
+  const skippedLinks = findSkillLinks(resolvedRoot, [
+    ...canonicalByPath.keys(),
+    ...manifestByPath.keys(),
+  ]);
+  const linked = linkedSkillFiles(skippedLinks);
+
   const files: UpgradeCheckFile[] = [];
 
   for (const canonical of canonicalFiles) {
+    if (linked.has(canonical.destRelPath)) continue;
     files.push(
       await classifyOne(
         resolvedRoot,
@@ -649,7 +677,7 @@ export async function computeUpgradeCheck(
       if (entry.path === CLAUDE_MD_MANIFEST_PATH || entry.path === SETTINGS_MANIFEST_PATH) {
         continue; // synthetic entries handled below
       }
-      if (!canonicalByPath.has(entry.path)) {
+      if (!canonicalByPath.has(entry.path) && !linked.has(entry.path)) {
         const file = await classifyRemovedUpstream(resolvedRoot, entry, includeDiffs);
         if (file !== null) files.push(file);
       }
@@ -703,8 +731,11 @@ export async function computeUpgradeCheck(
     return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
   });
 
-  const counts = { created: 0, modified: 0, unchanged: 0, removed_upstream: 0 };
-  for (const f of files) counts[f.action] += 1;
+  const counts = { created: 0, modified: 0, unchanged: 0, removed_upstream: 0, kept: 0 };
+  for (const f of files) {
+    counts[f.action] += 1;
+    if (f.kept === true) counts.kept += 1;
+  }
 
   return {
     schema_version: UPGRADE_CHECK_SCHEMA_VERSION,
@@ -713,6 +744,7 @@ export async function computeUpgradeCheck(
     bootstrap: isBootstrap,
     counts,
     files,
+    skipped_links: skippedLinks,
     settings_validation: settingsValidation,
     // Codex round 3 P2 (2026-05-16): mirror runUpgrade's pre-flight
     // gate. `would_apply` is true when the real upgrade would actually
@@ -749,17 +781,28 @@ export function renderUpgradeCheck(plan: UpgradeCheckPlan): string {
     );
     lines.push('');
   }
-  const totalChanges =
+  const totalDifferences =
     plan.counts.created + plan.counts.modified + plan.counts.removed_upstream;
+  const totalChanges = totalDifferences - plan.counts.kept;
   const summaryLabel = plan.would_apply ? 'planned change(s)' : 'change(s) blocked by refusal';
   lines.push(`Summary — ${String(totalChanges)} ${summaryLabel}:`);
   lines.push(`  created:          ${String(plan.counts.created)}`);
   lines.push(`  modified:         ${String(plan.counts.modified)}`);
   lines.push(`  removed-upstream: ${String(plan.counts.removed_upstream)}`);
   lines.push(`  unchanged:        ${String(plan.counts.unchanged)}`);
+  if (plan.counts.kept > 0) {
+    lines.push(
+      `  kept:             ${String(plan.counts.kept)} (locally modified; counted above, not changed by \`rea upgrade\`)`,
+    );
+  }
   lines.push('');
-  if (totalChanges === 0) {
-    lines.push('No changes — your install is already in sync with this rea version.');
+  for (const link of plan.skipped_links) lines.push(`WARNING: ${describeSkillLink(link)}`, '');
+  if (totalDifferences === 0) {
+    lines.push(
+      plan.skipped_links.length > 0
+        ? 'No changes — apart from the skipped files above, your install is in sync with this rea version.'
+        : 'No changes — your install is already in sync with this rea version.',
+    );
     lines.push('');
     // 0.42.0 — even with zero planned changes, surface a validation
     // failure here so an operator doesn't see "in sync" and miss the
@@ -788,7 +831,11 @@ export function renderUpgradeCheck(plan: UpgradeCheckPlan): string {
     // would-be-mutated file row gets a BLOCKED suffix so a quick scroll
     // through the per-file detail cannot miss the fact that no write
     // will happen until the refusal clears.
-    const label = plan.would_apply ? baseLabel : `${baseLabel} (BLOCKED — refusal active)`;
+    const label = !plan.would_apply
+      ? `${baseLabel} (BLOCKED — refusal active)`
+      : file.kept === true
+        ? `${baseLabel} (kept — locally modified)`
+        : baseLabel;
     const syntheticTag = file.synthetic !== undefined ? ` [${file.synthetic}]` : '';
     lines.push(`${marker} ${file.path}${syntheticTag} — ${label}`);
     if (file.note !== undefined) lines.push(`    note: ${file.note}`);

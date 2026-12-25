@@ -19,7 +19,7 @@ export const SourceKindSchema = z.enum([
   'hook',
   'agent',
   'command',
-  // Process-spine skills (`spine/*.md` → `.claude/skills/rea/`). Distinct
+  // Process-spine skills (`spine/` → `.claude/skills/`). Distinct
   // source-kind from `command` so the spine payload carries its own
   // version-pin + drift scope, separate from the governance
   // `.claude/commands/`. Marker-managed, auto-update, drift-detected
@@ -75,6 +75,29 @@ export const ManifestEntrySchema = z
   .strict();
 
 export type ManifestEntry = z.infer<typeof ManifestEntrySchema>;
+
+/**
+ * The `sha256` to record for a canonical file that is on disk.
+ *
+ * A manifest SHA means "these are bytes rea shipped", and `rea upgrade`
+ * silently replaces any file that still matches it. So a file rea did not
+ * write must never have its own SHA recorded. When the local bytes are not the
+ * canonical ones, keep the last baseline rea recorded; with none, record the
+ * canonical SHA. Either way the file keeps reading as locally modified on
+ * every later run. No schema change: older rea versions read this correctly.
+ *
+ * Not for a file the current run wrote: a git-hook installer can write a body
+ * that differs from the packaged copy. Record that file's on-disk SHA instead,
+ * or the untouched hook would read as locally modified forever.
+ */
+export function baselineSha(input: {
+  localSha: string;
+  canonicalSha: string;
+  prior: ManifestEntry | undefined;
+}): string {
+  if (input.localSha === input.canonicalSha) return input.canonicalSha;
+  return input.prior?.sha256 ?? input.canonicalSha;
+}
 
 export const InstallManifestSchema = z
   .object({

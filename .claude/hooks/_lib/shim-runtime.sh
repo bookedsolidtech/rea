@@ -146,6 +146,19 @@ _SHIM_RUNTIME_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=shim-cache.sh
 . "$_SHIM_RUNTIME_DIR/shim-cache.sh"
 
+# Where the command really runs, when _shim_session_check runs a hook again
+# for the session project. Only that caller passes it, as the hook's first
+# argument (a file sourced without arguments sees its caller's). It is never
+# read from the environment, so an ordinary call cannot inherit one.
+unset _SHIM_COMMAND_CWD
+_SHIM_COMMAND_CWD=""
+case "${1:-}" in
+  --command-cwd=/*) _SHIM_COMMAND_CWD="${1#--command-cwd=}" ;;
+  --command-cwd*)
+    printf 'rea: refused: --command-cwd needs an absolute path.\n' >&2
+    exit 2 ;;
+esac
+
 # -----------------------------------------------------------------------------
 # Defaults — applied by `shim_run` when the shim hasn't set them. We use
 # the `:=` operator to assign-if-unset so callers can override.
@@ -198,6 +211,7 @@ _shim_try_cli_root() {
 }
 
 shim_resolve_cli() {
+  _SHIM_CLI_FROM_SESSION=0
   REA_ARGV=()
   RESOLVED_CLI_PATH=""
   CLI_RESOLVE_ROOT="$proj"
@@ -224,6 +238,20 @@ shim_resolve_cli() {
        && [ "$_shim_common_cli_root" != "$REA_ROOT" ] \
        && [ -d "${_shim_common_cli_root}/.rea" ]; then
       _shim_try_cli_root "$_shim_common_cli_root" && return 0
+    fi
+  fi
+  # Last in-project tier: the session's own CLAUDE_PROJECT_DIR. The handoff
+  # moves `proj` to the project the session is working in; when that is a
+  # subfolder project with no install of its own, the install that shipped
+  # this very hook is still usable. REA_ROOT is untouched, so the subfolder
+  # policy still governs. CLI_RESOLVE_ROOT becomes CLAUDE_PROJECT_DIR, so
+  # the containment check runs against the root the CLI was found under.
+  # The verdict cache stays sound: its key carries the CLI realpath, and
+  # the containment check runs on every call, before any cache lookup.
+  if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ "$CLAUDE_PROJECT_DIR" != "$proj" ]; then
+    if _shim_try_cli_root "$CLAUDE_PROJECT_DIR"; then
+      _SHIM_CLI_FROM_SESSION=1
+      return 0
     fi
   fi
   return 0
@@ -704,28 +732,99 @@ _shim_gate_mode() {
   command -v awk >/dev/null 2>&1 || { printf 'enforce'; return 0; }
   local _m
   _m=$(awk -v key="$SHIM_ACTIVE_GATE_KEY" '
+    # Attributes each mode to the map that DIRECTLY holds it, so one gate can
+    # never read a sibling, nested, commented or quoted mode. Flow maps go
+    # through a character scanner (scan) whose state carries across lines:
+    # d=depth, name[d]=current key, own[d]=key owning the map, st=0 reading a
+    # key, 1 its value, 2 after it; sq[d]=1 in a sequence, whose items belong to
+    # the key (sn[d]) that holds it. Block maps are tracked by indentation:
+    # blk=wanted key, bi/ci=its and its children indent. A value may start on a
+    # later line: pend=key still waiting for one, mp=gate whose mode is.
     function ind(str,   n){ n=0; while (substr(str,n+1,1)==" ") n++; return n }
-    function modeval(str,   v){
-      if (str !~ /mode:/) return ""
-      v=str; sub(/.*mode:/,"",v); gsub(/[^A-Za-z]/,"",v)
+    function trim(str){ sub(/^[ \t]+/,"",str); sub(/[ \t]+$/,"",str); return str }
+    function props(str){ while (str ~ /^[&!]/) { if (!sub(/^[^ \t]*[ \t]+/,"",str)) return ""; } return str }
+    function keyname(str){ str=trim(str); sub(/^\?([ \t]+|$)/,"",str); return trim(props(str " ")) }
+    function bare(str,   b){ b=substr(str,1,1); return (b==DQ || b==SQ) ? substr(str,2,length(str)-2) : str }
+    function classify(v){
+      v=props(trim(v)); gsub(/[^A-Za-z]/,"",v)
       if (v ~ /^enforce/) return "enforce"
       if (v ~ /^shadow/) return "shadow"
       return ""
     }
-    function bump(m){ if (m=="enforce") best=2; else if (m=="shadow" && best<1) best=1 }
-    BEGIN { best=0; inlinep=key "[^A-Za-z_].*mode:"; opener="^" key ":" }
-    {
-      s=$0; sub(/^[ \t]*/,"",s)
-      if (s=="" || substr(s,1,1)=="#") next
-      if (s ~ inlinep) bump(modeval(s))
-      i=ind($0)
-      if (s ~ opener) { bump(modeval(s)); blk=1; bi=i; next }
-      if (blk) {
-        if (i <= bi) blk=0
-        else if (s ~ /^mode:/) bump(modeval(s))
+    function wanted(k){ return k==key }
+    function named(str){ return index(str,key)>0 }
+    function found(k,m){ if (m=="enforce") best=2; else if (m=="shadow" && best<1) best=1 }
+    function endval(){ if (st==1 && name[d]=="mode" && wanted(own[d])) found(own[d], classify(tok)); tok="" }
+    function scan(str,   i,n,c){
+      n=length(str)
+      for (i=1; i<=n; i++) {
+        c=substr(str,i,1)
+        if (q!="") {
+          if (q==DQ && c==BS) i++
+          else if (c!=q) tok=tok c
+          else if (q==SQ && substr(str,i+1,1)==SQ) i++
+          else q=""
+        }
+        else if ((c==DQ || c==SQ) && keyname(tok)=="") { q=c; tok="" }
+        else if (c=="#" && (i==1 || substr(str,i-1,1) ~ /[ \t]/)) break
+        else if (c=="{" || c=="[") {
+          d++; sq[d]=(c=="["); tok=""
+          own[d]=(st!=1 ? "" : sq[d] ? own[d-1] : name[d-1])
+          name[d]=(st==1 && sq[d] ? name[d-1] : ""); sn[d]=name[d]; st=(sq[d] ? 1 : 0)
+        }
+        else if (c==":" && (st==0 || (sq[d] && st==1)) && tok !~ /(^|[ \t])[&!][^ \t]*$/) { name[d]=keyname(tok); tok=""; st=1 }
+        else if (c==",") { endval(); name[d]=sn[d]; st=(sq[d] ? 1 : 0) }
+        else if (c=="}" || c=="]") { endval(); d--; st=2; if (d==0) return }
+        else tok=tok c
       }
+      tok=tok " "
     }
-    END { if (best==2) print "enforce"; else if (best==1) print "shadow" }
+    function open(key0,str){ d=0; own[0]=blk; name[0]=key0; st=1; tok=""; q=""; scan(str) }
+    BEGIN { DQ=sprintf("%c",34); SQ=sprintf("%c",39); BS=sprintf("%c",92); d=0; q=""; blk=""; pend=""; mp=""; text=-1; best=0; seen=0 }
+    {
+      sub(/\r$/,"")
+      gsub(/!<[^>]*>/,"!t")
+      s=$0; sub(/^[ \t]*/,"",s)
+      if (d>0) { if (substr(s,1,1)!="#" && named(s)) seen=1; scan($0); next }
+      if (s=="" || substr(s,1,1)=="#") next
+      i=ind($0)
+      if (text>=0) {
+        if (i>text) { if (mp!="") found(mp, classify(s)); mp=""; next }
+        text=-1
+      }
+      sub(/^---[ \t]+/,"",s)
+      while (s ~ /^-[ \t]/) { i++; s=substr(s,2); while (s ~ /^[ \t]/) { i++; s=substr(s,2) } }
+      if (blk!="" && i<=bi) blk=""
+      if (s ~ /^\?[ \t]/) { sub(/[ \t]#.*$/,"",s); pend=bare(keyname(s)); mp=""; next }
+      s=props(s); if (s=="" || substr(s,1,1)=="#") next
+      c=substr(s,1,1)
+      if (c=="{" || c=="[") { if (named(s) || wanted(pend) || blk!="") seen=1; open(pend,s); pend=""; next }
+      has=0
+      if (c==DQ || c==SQ) {
+        p=index(substr(s,2),c)
+        if (p) { k=substr(s,2,p-1); r=trim(substr(s,p+2)); has=(substr(r,1,1)==":"); r=substr(r,2) }
+      } else {
+        p=index(s,":")
+        if (p) { k=trim(substr(s,1,p-1)); r=substr(s,p+1); has=1 }
+      }
+      if (!has) { if (mp!="") found(mp, classify(s)); mp=""; next }
+      if (k=="") k=pend
+      pend=""; mp=""
+      r=props(trim(r)); c=substr(r,1,1)
+      if (c=="{" || c=="[") { if (named(s) || wanted(k) || blk!="") seen=1; open(k,r); next }
+      sub(/^#.*/,"",r); sub(/[ \t]#.*$/,"",r)
+      if (r ~ /^[|>][-+0-9]*[ \t]*$/) text=i
+      if (r=="") pend=k
+      if (blk!="") {
+        if (ci<0 || i<ci) ci=i
+        if (i==ci && k=="mode") found(blk, classify(r))
+        if (i==ci && k=="mode" && (r=="" || text>=0)) mp=blk
+      }
+      if (wanted(k)) { blk=k; bi=i; ci=-1 }
+    }
+    # An unterminated flow map is an unparseable policy: if it names this gate,
+    # bias fail-closed.
+    END { if (best==2 || (d>0 && seen)) print "enforce"; else if (best==1) print "shadow" }
   ' "$_pol" 2>/dev/null)
   case "$_m" in
     enforce) printf 'enforce' ;;
@@ -767,6 +866,22 @@ shim_emit_gate_config_error_banner() {
 # Default stdin forward. shim_forward can override (delegation-capture).
 # -----------------------------------------------------------------------------
 shim_default_forward() {
+  # One word, so the CLI cannot read the value as an option of its own. Any
+  # failure refuses: a CLI without the option exits 1, which is not a block.
+  case "${_SHIM_COMMAND_CWD:+$SHIM_NAME}" in
+    *-bash-gate)
+      local status
+      printf '%s' "$INPUT" \
+        | "${REA_ARGV[@]}" hook "$SHIM_NAME" "--command-cwd=$_SHIM_COMMAND_CWD"
+      status=$?
+      [ "$status" -eq 0 ] && exit 0
+      if [ "$status" -ne 2 ]; then
+        printf 'rea: %s refused: the check against the session project did not finish (exit %s).\n' \
+          "$SHIM_NAME" "$status" >&2
+        printf 'If its rea install is older than these hooks, update it.\n' >&2
+      fi
+      exit 2 ;;
+  esac
   printf '%s' "$INPUT" | "${REA_ARGV[@]}" hook "$SHIM_NAME"
   exit $?
 }
@@ -787,6 +902,19 @@ _rea_canon_dir() {
   (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"
 }
 
+# `rea upgrade` keeps customised files, so this runtime can run beside an
+# older halt-check.sh that does not define the project-root test. An undefined
+# function returns 127, which would read as "not a project" and silently
+# apply the wrong policy. Keep the body identical to halt-check.sh.
+if ! declare -F rea_is_project_root >/dev/null 2>&1; then
+rea_is_project_root() {
+  [ -d "$1/.rea" ] || return 1
+  [ -e "$1/.rea/policy.yaml" ] || [ -L "$1/.rea/policy.yaml" ] \
+    || [ -e "$1/.rea/HALT" ] || [ -L "$1/.rea/HALT" ] \
+    || [ -e "$1/.git" ] || [ -L "$1/.git" ]
+}
+fi
+
 shim_worktree_handoff() {
   # 2b. 0.54.0 worktree state: once the payload is in hand, re-derive
   #     REA_ROOT from its top-level `cwd` when that resolves to a
@@ -799,8 +927,8 @@ shim_worktree_handoff() {
   #     (round-32 P1: jq → python3 → node — never a regex scrape, which
   #     an embedded '"cwd":"..."' inside tool_input.command could
   #     spoof into pointing enforcement at a hostile root), cwd
-  #     non-empty, `.rea/` exists at the resolved root — any miss
-  #     keeps the halt-check-derived REA_ROOT (plain-checkout
+  #     non-empty, the resolved root is a project (rea_is_project_root)
+  #     — any miss keeps the halt-check-derived REA_ROOT (plain-checkout
   #     behavior).
   _payload_cwd=""
   if command -v jq >/dev/null 2>&1; then
@@ -833,7 +961,7 @@ process.stdin.on("end", () => {
     if [ -d "$_payload_cwd" ]; then
       _payload_root="$_payload_cwd"
       while [ "$_payload_root" != "/" ]; do
-        if [ -d "${_payload_root}/.rea" ]; then
+        if rea_is_project_root "$_payload_root"; then
           # Round-8 P1: SAME-REPOSITORY pin (mirrors resolveHookRoots).
           # A payload root from a FOREIGN rea-managed repo must not
           # replace the session anchor — a `cd` into repo B mid-session
@@ -844,7 +972,7 @@ process.stdin.on("end", () => {
           # with no rea-rooted anchor the payload IS the session repo
           # (mirrors the Node ladder's no-anchor acceptance).
           _stale_anchor=0
-          if [ -d "${REA_ROOT}/.rea" ]; then
+          if rea_is_project_root "$REA_ROOT"; then
             _anchor_common=$(_rea_canon_dir "$(rea_common_root "$REA_ROOT")")
             _payload_common=$(_rea_canon_dir "$(rea_common_root "$_payload_root")")
             if [ "$_payload_common" != "$_anchor_common" ] \
@@ -860,10 +988,10 @@ process.stdin.on("end", () => {
               # enforcing repo A's policy against repo B's files.
               _phys_root=$(pwd -P 2>/dev/null || pwd)
               while [ -n "$_phys_root" ] && [ "$_phys_root" != "/" ]; do
-                [ -d "${_phys_root}/.rea" ] && break
+                rea_is_project_root "$_phys_root" && break
                 _phys_root=$(dirname "$_phys_root")
               done
-              if [ -d "${_phys_root}/.rea" ] \
+              if rea_is_project_root "$_phys_root" \
                  && [ "$(_rea_canon_dir "$(rea_common_root "$_phys_root")")" = "$_payload_common" ]; then
                 _stale_anchor=1
               else
@@ -886,7 +1014,7 @@ process.stdin.on("end", () => {
           # IS the session root and CLI resolution must search there,
           # or every shim reports the CLI missing in the exact shape
           # this handoff supports.
-          if [ ! -d "${REA_ROOT}/.rea" ] || [ "$_stale_anchor" = "1" ]; then
+          if ! rea_is_project_root "$REA_ROOT" || [ "$_stale_anchor" = "1" ]; then
             proj="$_payload_root"
           fi
           REA_ROOT="$_payload_root"
@@ -916,6 +1044,147 @@ process.stdin.on("end", () => {
   fi
 }
 
+# Print the first string found in INPUT at the given dotted paths, for hosts
+# without jq (python3, then node). Prints nothing when every path is absent.
+# Returns non-zero when no parser works, the payload is not JSON, or a value
+# is not a string; the caller cannot tell what the payload names and must
+# treat it as relevant. `-I` keeps python3 from importing a `json.py` planted
+# in the working directory.
+_shim_payload_string() {
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$INPUT" | python3 -I -c '
+import json, sys
+try:
+    doc = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    for dotted in sys.argv[1:]:
+        v = doc
+        for key in dotted.split("."):
+            v = v.get(key) if isinstance(v, dict) else None
+        if v is None or v is False:
+            continue
+        if not isinstance(v, str):
+            sys.exit(1)
+        sys.stdout.buffer.write(v.encode("utf-8", "surrogatepass"))
+        break
+except Exception:
+    sys.exit(1)
+' "$@" 2>/dev/null && return 0
+  fi
+  command -v node >/dev/null 2>&1 || return 1
+  printf '%s' "$INPUT" | node -e '
+try {
+  const doc = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  for (const dotted of process.argv.slice(1)) {
+    let v = doc;
+    for (const key of dotted.split(".")) {
+      v = v !== null && typeof v === "object" ? v[key] : undefined;
+    }
+    if (v === undefined || v === null || v === false) continue;
+    if (typeof v !== "string") process.exit(1);
+    process.stdout.write(v);
+    break;
+  }
+} catch { process.exit(1); }
+' -- "$@" 2>/dev/null
+}
+
+# True when this hook guards paths or the task store and runs on the session
+# project's CLI only because the nested project it is working in has none.
+# $1 = the session project's root, from before the payload handoff.
+_shim_needs_session_check() {
+  case "$SHIM_NAME" in
+    settings-protection | blocked-paths-enforcer | verify-gate) ;;
+    blocked-paths-bash-gate | protected-paths-bash-gate | verify-gate-bash-gate) ;;
+    *) return 1 ;;
+  esac
+  [ "$(_rea_canon_dir "$1")" != "$(_rea_canon_dir "$REA_ROOT")" ] || return 1
+  shim_resolve_cli
+  [ "$_SHIM_CLI_FROM_SESSION" -eq 1 ]
+}
+
+# Run this same hook again as a call made from the session project, so its
+# rules still cover its own files. A fresh process does every step itself
+# (relevance, policy, cache lookup), and cannot recurse: its governing root is
+# the session project. Returns 0 only when that run allows the call.
+#
+# A relative file_path is anchored to the original cwd. A shell command is
+# passed as written, so a relative name that the session project blocks is
+# refused in the nested project too. --command-cwd tells the Bash gates where
+# it really runs: a symlink in the nested project can lead back into the
+# session project, so a command that writes passes only in a simple form.
+_shim_session_check() {
+  local root="$1" script payload
+  script="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)/$(basename "$0")"
+  if [ ! -f "$script" ] || ! payload=$(_shim_session_payload "$root") || [ -z "$payload" ]; then
+    printf 'rea: %s refused: could not check this call against the session project at %s.\n' \
+      "$SHIM_NAME" "$root" >&2
+    return 1
+  fi
+  (
+    cd "$root" || exit 2
+    unset REA_ROOT
+    printf '%s' "$payload" \
+      | "${BASH:-/bin/bash}" "$script" "--command-cwd=$_payload_cwd" >/dev/null
+  )
+}
+
+# Print INPUT as a call made from $1, a relative file path anchored to the
+# original cwd. Uses node, else python3, else jq: without Node the hook that
+# runs next still decides whether the call matters to it. _payload_cwd lost any
+# trailing newline and would name another directory, so such a cwd is refused.
+_shim_session_payload() {
+  if command -v node >/dev/null 2>&1; then
+    printf '%s' "$INPUT" | node -e '
+const doc = JSON.parse(require("fs").readFileSync(0, "utf8"));
+if (doc === null || typeof doc !== "object" || Array.isArray(doc)) process.exit(1);
+if (typeof doc.cwd !== "string" || !doc.cwd.startsWith("/") || doc.cwd.endsWith("\n")) process.exit(1);
+const input = doc.tool_input;
+if (input !== null && typeof input === "object") {
+  for (const key of ["file_path", "notebook_path"]) {
+    const p = input[key];
+    if (typeof p === "string" && p !== "" && !p.startsWith("/")) input[key] = doc.cwd + "/" + p;
+  }
+}
+doc.cwd = process.argv[1];
+process.stdout.write(JSON.stringify(doc));
+' -- "$1" 2>/dev/null
+    return
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$INPUT" | python3 -I -c '
+import json, sys
+try:
+    doc = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    cwd = doc["cwd"]
+    if not cwd.startswith("/") or cwd.endswith("\n"):
+        sys.exit(1)
+    call = doc.get("tool_input")
+    if isinstance(call, dict):
+        for key in ("file_path", "notebook_path"):
+            p = call.get(key)
+            if isinstance(p, str) and p != "" and not p.startswith("/"):
+                call[key] = cwd + "/" + p
+    doc["cwd"] = sys.argv[1]
+    sys.stdout.write(json.dumps(doc))
+except Exception:
+    sys.exit(1)
+' "$1" 2>/dev/null && return 0
+  fi
+  command -v jq >/dev/null 2>&1 || return 1
+  printf '%s' "$INPUT" | jq -c -s --arg root "$1" '
+if length == 1 then .[0] else error("not one document") end
+| .cwd as $cwd
+| if ($cwd | startswith("/")) and ($cwd | endswith("\n") | not) then . else error("cwd") end
+| if (.tool_input | type) == "object" then
+    reduce ("file_path", "notebook_path") as $key (.;
+      .tool_input[$key] as $p
+      | if ($p | type) == "string" and $p != "" and ($p | startswith("/") | not)
+        then .tool_input[$key] = $cwd + "/" + $p else . end)
+  else . end
+| .cwd = $root
+' 2>/dev/null
+}
+
 # -----------------------------------------------------------------------------
 # Main entry point. Reads SHIM_* variables, runs the standard flow.
 # -----------------------------------------------------------------------------
@@ -927,6 +1196,7 @@ shim_run() {
   #    already set. We just use it.
   : "${REA_ROOT:?shim-runtime: REA_ROOT must be set (source halt-check.sh + call check_halt first)}"
   proj="${CLAUDE_PROJECT_DIR:-$REA_ROOT}"
+  local session_root="$REA_ROOT" status
 
   # 2. Capture stdin once.
   INPUT=$(cat)
@@ -934,6 +1204,21 @@ shim_run() {
   # 2b. Worktree payload-root handoff (shared with local-review-gate.sh).
   shim_worktree_handoff
 
+  # 2c. A nested project running on the session project's CLI: the call must
+  #     also pass that project's rules. The normal flow exits from many
+  #     places, so it runs in a subshell and no early allow skips the check.
+  if _shim_needs_session_check "$session_root"; then
+    (_shim_run_checks)
+    status=$?
+    [ "$status" -eq 2 ] && exit 2
+    _shim_session_check "$session_root" || exit 2
+    exit "$status"
+  fi
+  _shim_run_checks
+}
+
+# Steps 3 to 9 of shim_run. Always exits.
+_shim_run_checks() {
   # 3. Relevance pre-gate. If the shim defined `shim_is_relevant`, call it.
   if declare -F shim_is_relevant >/dev/null 2>&1; then
     if ! shim_is_relevant; then

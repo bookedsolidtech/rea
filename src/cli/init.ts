@@ -31,9 +31,20 @@ import {
   SETTINGS_MANIFEST_PATH,
   enumerateCanonicalFiles,
 } from './install/canonical.js';
-import { writeManifestAtomic } from './install/manifest-io.js';
-import type { InstallManifest, ManifestEntry } from './install/manifest-schema.js';
-import { sha256OfBuffer, sha256OfFile } from './install/sha.js';
+import { describeMissingGitRepo, isGitRepoRoot } from './install/git-repo.js';
+import { readManifest, writeManifestAtomic } from './install/manifest-io.js';
+import {
+  baselineSha,
+  type InstallManifest,
+  type ManifestEntry,
+} from './install/manifest-schema.js';
+import { realPathOrSelf, sha256OfBuffer, sha256OfFile } from './install/sha.js';
+import {
+  describeSkillLink,
+  findSkillLinks,
+  linkedSkillFiles,
+  type SkillLink,
+} from './install/skill-links.js';
 import {
   defaultReagentPath,
   ReagentDroppedFieldsError,
@@ -1144,27 +1155,42 @@ function writeRegistryYaml(targetDir: string): string {
 
 /**
  * G12 — write `.rea/install-manifest.json` after `runInit` has copied all
- * artifacts. SHAs are computed from the files on disk (so the manifest
- * reflects actual state, not canonical-source state) with two synthetic
- * entries for the rea-owned settings subset and the managed CLAUDE.md
- * fragment.
+ * artifacts. Each SHA is a baseline rea shipped (see `baselineSha`), NOT a
+ * hash of whatever is on disk: init skips existing files under `--yes`, and
+ * recording a consumer's own bytes would let the next upgrade overwrite them.
+ * The exception is `writtenHooks`, the paths the git-hook installers wrote in
+ * this run: those bytes are rea's even when they differ from the packaged copy.
+ * Two synthetic entries cover the rea-owned settings subset and the managed
+ * CLAUDE.md fragment. `linkedFiles` were not installed, so they get no entry.
  */
 async function writeInstallManifest(
   targetDir: string,
   profile: string,
   fragmentInput: Parameters<typeof buildFragment>[0],
+  linkedFiles: ReadonlySet<string>,
+  writtenHooks: ReadonlyArray<string | undefined>,
 ): Promise<string> {
   const canonical = await enumerateCanonicalFiles();
+  // An unreadable prior manifest is no reason to fail init, which rewrites it.
+  const prior = await readManifest(targetDir).catch(() => null);
+  const priorByPath = new Map(prior?.files.map((e) => [e.path, e]) ?? []);
+  // `core.hooksPath` can reach `.husky/` through a symlinked spelling.
+  const written = new Set(
+    writtenHooks.flatMap((f) => (f === undefined ? [] : [realPathOrSelf(f)])),
+  );
   const entries: ManifestEntry[] = [];
   for (const c of canonical) {
+    if (linkedFiles.has(c.destRelPath)) continue;
     const dst = path.join(targetDir, c.destRelPath);
-    // A file that was skipped during copy (e.g. --yes over existing) may not
-    // exist if the destination layout diverged — hash whatever is on disk.
-    // If it doesn't exist at all, fall back to hashing the source so the
-    // manifest still has a baseline.
-    const absPath = fs.existsSync(dst) ? dst : c.sourceAbsPath;
-    const sha = await sha256OfFile(absPath);
-    entries.push({ path: c.destRelPath, sha256: sha, source: c.source });
+    const canonicalSha = await sha256OfFile(c.sourceAbsPath);
+    let sha256 = canonicalSha;
+    if (fs.existsSync(dst)) {
+      const localSha = await sha256OfFile(dst);
+      sha256 = written.has(realPathOrSelf(dst))
+        ? localSha
+        : baselineSha({ localSha, canonicalSha, prior: priorByPath.get(c.destRelPath) });
+    }
+    entries.push({ path: c.destRelPath, sha256, source: c.source });
   }
   // Synthetic entries.
   entries.push({
@@ -1433,7 +1459,7 @@ export interface TargetState {
  */
 export function detectTargetState(targetDir: string): TargetState {
   return {
-    gitRepoPresent: fs.existsSync(path.join(targetDir, '.git')),
+    gitRepoPresent: isGitRepoRoot(targetDir),
     huskyDirPresent: fs.existsSync(path.join(targetDir, '.husky')),
   };
 }
@@ -1951,6 +1977,7 @@ export async function runInit(options: InitOptions): Promise<void> {
   let selfPinResult: Awaited<ReturnType<typeof selfPinRea>>;
   let manifestPath: string;
   let fragmentInput: Parameters<typeof buildFragment>[0];
+  let skillLinks: SkillLink[];
 
   try {
     written = [];
@@ -1958,9 +1985,14 @@ export async function runInit(options: InitOptions): Promise<void> {
     written.push(writeRegistryYaml(targetDir));
 
     // Artifact copies + settings merge + commit-msg + CLAUDE.md fragment.
+    skillLinks = findSkillLinks(
+      targetDir,
+      (await enumerateCanonicalFiles()).map((c) => c.destRelPath),
+    );
     const copyOptions = {
       force: options.force === true,
       yes: options.yes === true || options.force === true,
+      skipLinks: new Set(skillLinks.map((l) => l.path)),
     };
     copyResult = await copyArtifacts(targetDir, copyOptions);
 
@@ -2056,10 +2088,21 @@ export async function runInit(options: InitOptions): Promise<void> {
       pin: options.pin === true,
     });
 
-    // G12 — record the install manifest. SHAs are of the files actually on disk
-    // after the copy pass, so drift detection compares against real state (not
-    // canonical, which may differ if the consumer's copy was aborted mid-run).
-    manifestPath = await writeInstallManifest(targetDir, config.profile, fragmentInput);
+    // G12 — record the install manifest, after every file write above.
+    manifestPath = await writeInstallManifest(
+      targetDir,
+      config.profile,
+      fragmentInput,
+      linkedSkillFiles(skillLinks),
+      [
+        commitMsgResult.gitHook,
+        commitMsgResult.huskyHook,
+        prepareCommitMsgResult.gitHook,
+        prepareCommitMsgResult.huskyHook,
+        prePushResult.written,
+        preCommitResult.written,
+      ],
+    );
   } catch (e) {
     // 0.43.0 UX polish: surface install failures via the spinner's
     // error state when interactive, then re-throw with a clack-rendered
@@ -2122,7 +2165,10 @@ export async function runInit(options: InitOptions): Promise<void> {
     console.log(
       `  ${verb} ${path.relative(targetDir, preCommitResult.written)} (G1 spec-gate; no-op until policy opt-in)`,
     );
-  } else if (preCommitResult.decision.action === 'skip') {
+  } else if (
+    preCommitResult.decision.action === 'skip' &&
+    preCommitResult.decision.reason === 'foreign-pre-commit'
+  ) {
     console.log(
       `  = ${path.relative(targetDir, preCommitResult.decision.hookPath)} (foreign pre-commit present — skipped G1 gate)`,
     );
@@ -2195,9 +2241,16 @@ export async function runInit(options: InitOptions): Promise<void> {
     console.log('');
     for (const w of mergeResult.warnings) warn(w);
   }
-  for (const w of commitMsgResult.warnings) warn(w);
-  for (const w of prepareCommitMsgResult.warnings) warn(w);
-  for (const w of prePushResult.warnings) warn(w);
+  for (const link of skillLinks) warn(describeSkillLink(link));
+  const notARepo = describeMissingGitRepo(targetDir);
+  if (notARepo !== null) {
+    // Every git-hook installer skipped for this one reason — say it once.
+    warn(`git hooks not installed: ${notARepo}. After \`git init\`, re-run \`rea init\`.`);
+  } else {
+    for (const w of commitMsgResult.warnings) warn(w);
+    for (const w of prepareCommitMsgResult.warnings) warn(w);
+    for (const w of prePushResult.warnings) warn(w);
+  }
   for (const n of config.reagentNotices) warn(n);
 
   // Self-register this project into the user-global dashboard registry

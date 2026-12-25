@@ -44,6 +44,11 @@ import { appendAuditRecord, InvocationStatus, Tier } from '../../audit/append.js
 
 export interface ProtectedPathsBashGateOptions {
   reaRoot?: string;
+  /**
+   * `--command-cwd`: the directory the command runs in, when this gate applies
+   * the policy of another project to it. Only simple writes then pass.
+   */
+  commandCwd?: string;
   stdinOverride?: string | Buffer;
   stderrWrite?: (s: string) => void;
   /**
@@ -194,6 +199,7 @@ export async function runProtectedPathsBashGate(
   const verdict = runProtectedScan(
     {
       reaRoot,
+      ...(options.commandCwd !== undefined ? { commandCwd: options.commandCwd } : {}),
       // 0.54.0: absolute writes into the primary checkout's shared
       // `.rea/` state — or a sibling worktree's governed state
       // (round-10 P1) — match the protected list via cross-root

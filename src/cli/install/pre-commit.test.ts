@@ -51,6 +51,14 @@ describe('pre-commit installer — content + markers', () => {
     expect(isReaManagedPreCommit(c)).toBe(true);
   });
 
+  it('the packaged .husky/pre-commit is the generated content', async () => {
+    const packaged = await fs.readFile(
+      path.resolve(__dirname, '..', '..', '..', '.husky', 'pre-commit'),
+      'utf8',
+    );
+    expect(packaged).toBe(preCommitHookContent());
+  });
+
   it('rejects a hook with the header marker but a stubbed-out body', () => {
     const stubbed = `#!/bin/sh\n${PRE_COMMIT_MARKER}\n# not the body marker\nexit 0\n`;
     expect(isReaManagedPreCommit(stubbed)).toBe(false);
@@ -84,7 +92,9 @@ describe('pre-commit installer — content + markers', () => {
       // Round-23 F2 + round-54: the no-CLI else calls `_rea_spec_cannot_run`,
       // which is enforce → exit 2 / shadow → warn+return 0 / off → return 0
       // (control falls through to the fragment chain for shadow/off).
-      expect(body).toMatch(/else\n\s+# No rea CLI anywhere\. round-54 tri-state[\s\S]*_rea_spec_cannot_run 'no rea CLI is installed or built'\nfi/);
+      expect(body).toMatch(
+        /else\n\s+# No rea CLI anywhere\. round-54 tri-state[\s\S]*_rea_spec_cannot_run 'no rea CLI is installed or built'\nfi/,
+      );
     });
     // Round-15 P1 kept: `npx --no-install` (a network auto-install that exits
     // non-zero on a cache miss) is NEVER reintroduced.
@@ -112,10 +122,12 @@ describe('pre-commit installer — content + markers', () => {
       expect(body).toContain('_rea_spec_cannot_run()');
       expect(body).toMatch(/_rea_pol="\$\{REA_ROOT\}\/\.rea\/policy\.yaml"/);
       expect(body).toMatch(/\[ -f "\$_rea_pol" \] \|\| \{ printf 'off'; return 0; \}/);
-      expect(body).toMatch(/command -v awk >\/dev\/null 2>&1 \|\| \{ printf 'enforce'; return 0; \}/);
-      // block + inline-flow-map detection for g1_spec.
-      expect(body).toMatch(/opener="\^g1_spec:"/);
-      expect(body).toMatch(/inlinep="g1_spec\[\^A-Za-z_\]\.\*mode:"/);
+      expect(body).toMatch(
+        /command -v awk >\/dev\/null 2>&1 \|\| \{ printf 'enforce'; return 0; \}/,
+      );
+      // Reads g1_spec only; behaviour is covered in
+      // __tests__/hooks/_lib/gate-mode-awk.test.ts.
+      expect(body).toContain('function wanted(k){ return k=="g1_spec" }');
       // tri-state: enforce → CONFIG-ERROR + exit 2; shadow → WARN + return 0.
       expect(body).toMatch(/case "\$\(_rea_spec_gate_mode\)" in/);
       expect(body).toContain('CONFIG-ERROR');
@@ -166,7 +178,10 @@ describe('pre-commit body — fail-open behaviour (round-15 P1 + round-17 F2)', 
     const base = process.env['PATH'] ?? '';
     const res = spawnSync('bash', [HOOK()], {
       cwd: dir,
-      env: { PATH: prependBin ? `${prependBin}:${base}` : base, HOME: process.env['HOME'] ?? '/tmp' },
+      env: {
+        PATH: prependBin ? `${prependBin}:${base}` : base,
+        HOME: process.env['HOME'] ?? '/tmp',
+      },
       encoding: 'utf8',
       timeout: 20_000,
     });
@@ -544,8 +559,25 @@ describe('pre-commit body — worktree HALT freeze (round-18 F2)', () => {
       await execFileAsync('git', ['init', '-q', `--separate-git-dir=${innerMeta}`, innerPrimary]);
       await execFileAsync('git', ['-C', innerPrimary, 'config', 'user.email', 't@t']);
       await execFileAsync('git', ['-C', innerPrimary, 'config', 'user.name', 't']);
-      await execFileAsync('git', ['-C', innerPrimary, 'commit', '-q', '--allow-empty', '-m', 'inner']);
-      await execFileAsync('git', ['-C', innerPrimary, 'worktree', 'add', '-q', innerWt, '-b', 'inner-b']);
+      await execFileAsync('git', [
+        '-C',
+        innerPrimary,
+        'commit',
+        '-q',
+        '--allow-empty',
+        '-m',
+        'inner',
+      ]);
+      await execFileAsync('git', [
+        '-C',
+        innerPrimary,
+        'worktree',
+        'add',
+        '-q',
+        innerWt,
+        '-b',
+        'inner-b',
+      ]);
 
       // Sanity: dirname(git-common-dir) from the worktree IS `outer` (the trap).
       const cd = (
