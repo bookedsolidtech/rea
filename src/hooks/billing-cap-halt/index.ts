@@ -109,6 +109,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { nestedRuleRoots } from '../_lib/nested-rules.js';
 import { resolveHookRoots } from '../../lib/worktree-roots.js';
 import {
   parsePostToolUsePayload,
@@ -435,7 +436,11 @@ export async function runBillingCapHalt(
       // freeze (exit 2 with the shared banner) before the fail-safe
       // no-op. Roots come from the env ladder (no payload cwd exists).
       const frozen = resolveHookRoots(undefined, options.reaRoot);
-      const haltState = checkHaltRoots(frozen.localRoot, frozen.commonRoot);
+      const haltState = checkHaltRoots(
+        frozen.localRoot,
+        frozen.commonRoot,
+        nestedRuleRoots('', options.reaRoot),
+      );
       if (haltState.halted) {
         writeStderr(formatHaltBanner(haltState.reason));
         return { exitCode: 2, stderr, action: 'noop', matched: null, haltWritten: false };
@@ -455,7 +460,8 @@ export async function runBillingCapHalt(
   //    shared banner and do NOT re-write HALT — this is what makes a
   //    repeated billing match idempotent.
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
-  const halt = checkHaltRoots(reaRoot, commonRoot);
+  const nested = nestedRuleRoots(payloadCwd, options.reaRoot);
+  const halt = checkHaltRoots(reaRoot, commonRoot, nested);
   if (halt.halted) {
     writeStderr(formatHaltBanner(halt.reason));
     return { exitCode: 2, stderr, action: 'noop', matched: null, haltWritten: false };

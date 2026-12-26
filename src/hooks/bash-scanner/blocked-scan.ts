@@ -56,6 +56,8 @@ export interface BlockedScanContext {
    * (plain behavior; every existing caller that omits it is byte-identical).
    */
   cwd?: string;
+  /** This scan applies a nested project's rules; `reaRoot` is that project. */
+  nested?: boolean;
   blockedPaths: readonly string[];
   /**
    * Round-11 P1: loader for ANOTHER root's blocked_paths. When a target
@@ -87,6 +89,7 @@ function normalizeTarget(
   commonRoot?: string,
   siblingRoots?: readonly string[],
   relBase?: string,
+  nested?: boolean,
 ): BlockedNormalized {
   let t = raw;
   if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) t = t.slice(1, -1);
@@ -161,6 +164,12 @@ function normalizeTarget(
     abs = path.join(relBase ?? reaRoot, abs);
   }
   let collapsed = collapseDotDot(abs);
+  if (nested === true && !isInsideRoot(collapsed, reaRoot)) {
+    // A link elsewhere in the repository can lead into the nested project, as
+    // node_modules/<name> does in a workspace. `reaRoot` is a real path here.
+    const real = resolveSymlinksWalkUp(collapsed);
+    if (typeof real === 'string' && isInsideRoot(real, reaRoot)) collapsed = real;
+  }
   let effectiveRoot = reaRoot;
   if (!isInsideRoot(collapsed, reaRoot)) {
     // 0.54.0 round-5 P1: a target outside the LOCAL root that lands
@@ -619,6 +628,9 @@ function scanInOrder(ctx: BlockedScanContext, detections: readonly DetectedWrite
     // reaches the governed store (`> ../.rea/tasks.jsonl`) is caught instead of
     // being dismissed as an outside-root miss. For an absolute target the base
     // is irrelevant, so the second pass is a harmless duplicate.
+    // The scan does not follow `cd`, so `cd .. && echo x > private/a.txt` is
+    // caught only by the `reaRoot` base. A nested project keeps it for the same
+    // reason, at the same cost: `private/a.txt` is refused in a subfolder too.
     const relBases: string[] = [ctx.reaRoot];
     if (ctx.cwd !== undefined && ctx.cwd.length > 0 && ctx.cwd !== ctx.reaRoot) {
       relBases.push(ctx.cwd);
@@ -632,6 +644,7 @@ function scanInOrder(ctx: BlockedScanContext, detections: readonly DetectedWrite
         ctx.commonRoot,
         ctx.siblingRoots,
         relBase,
+        ctx.nested,
       );
       if (norm.expansion) {
         // A dynamic target is base-independent — refuse on uncertainty exactly

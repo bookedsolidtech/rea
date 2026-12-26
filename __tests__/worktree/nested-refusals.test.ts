@@ -43,6 +43,19 @@ artifact_gates:
   g2_verify:
     mode: off
 `;
+/** Rules only a plain N has, when O is lax. */
+const OWN_RULES = `${HEADER}block_ai_attribution: true
+blocked_paths:
+  - "private/"
+protected_writes:
+  - "guarded/"
+artifact_gates:
+  g2_verify:
+    mode: enforce
+context_protection:
+  delegate_to_subagent:
+    - "make all"
+`;
 const UNPROVEN = `${JSON.stringify({
   id: 'T-0001',
   subject: 's',
@@ -146,6 +159,17 @@ function build(O: string, kind: Kind, ownCli: boolean, nestedPolicy: string | nu
   return { O, N };
 }
 
+interface Extra {
+  env?: Record<string, string>;
+  args?: string[];
+  /** Leave `cwd` out of the payload, as a host may. */
+  noCwd?: boolean;
+  /** CLAUDE_PROJECT_DIR, with $O and $N. Default: O. */
+  session?: string;
+  /** Call `rea hook <name>` itself with these arguments, not the shell hook. */
+  command?: string[];
+}
+
 function run(
   hook: string,
   recipe: Recipe,
@@ -153,7 +177,7 @@ function run(
   tool: Tool,
   target: string,
   sub = '',
-  extra: { env?: Record<string, string>; args?: string[] } = {},
+  extra: Extra = {},
 ): Promise<{ status: number | null; stderr: string }> {
   return inSlot((slot) => call(slot, hook, recipe(slot), where, tool, target, sub, extra));
 }
@@ -167,9 +191,10 @@ function call(
   tool: Tool,
   target: string,
   sub: string,
-  extra: { env?: Record<string, string>; args?: string[] },
+  extra: Extra,
 ): Promise<{ status: number | null; stderr: string }> {
-  const arg = target.replaceAll('$O', f.O).replaceAll('$N', f.N);
+  const expand = (s: string): string => s.replaceAll('$O', f.O).replaceAll('$N', f.N);
+  const arg = expand(target);
   const content = arg.endsWith('tasks.jsonl') ? UNPROVEN : 'x';
   const input = {
     Bash: { command: arg },
@@ -179,19 +204,21 @@ function call(
   const payload = {
     tool_name: tool,
     tool_input: input,
-    cwd: path.join(where === 'in O' ? f.O : f.N, sub),
+    ...(extra.noCwd === true ? {} : { cwd: path.join(where === 'in O' ? f.O : f.N, sub) }),
   };
   return new Promise((resolve, reject) => {
     const child = spawn(
-      '/bin/bash',
-      [path.join(PACKAGE, 'hooks', `${hook}.sh`), ...(extra.args ?? [])],
+      extra.command === undefined ? '/bin/bash' : process.execPath,
+      extra.command === undefined
+        ? [path.join(PACKAGE, 'hooks', `${hook}.sh`), ...(extra.args ?? [])]
+        : [path.join(PACKAGE, 'dist/cli/index.js'), 'hook', hook, ...extra.command],
       {
         cwd: where === 'in N' ? f.N : f.O,
         env: {
           PATH: process.env['PATH'] ?? '',
           HOME: slot.home,
           TMPDIR: slot.home,
-          CLAUDE_PROJECT_DIR: f.O,
+          CLAUDE_PROJECT_DIR: expand(extra.session ?? '$O'),
           ...extra.env,
         },
         stdio: ['pipe', 'ignore', 'pipe'],
@@ -234,6 +261,421 @@ beforeAll(() => {
 });
 afterAll(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+describe.skipIf(!ENABLED)('a plain folder with stricter rules than the project around it', () => {
+  const strictN = (ownCli: boolean, git = true): Recipe =>
+    fixture('plain', ownCli, OWN_RULES, git ? '-strict' : '-strict-nogit', ({ O, N }) => {
+      if (!git) fs.rmSync(`${O}/.git`, { recursive: true });
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+      fs.mkdirSync(`${N}/private`);
+      fs.symlinkSync('../private', `${N}/src/alias`);
+      fs.mkdirSync(`${O}/packages/y`);
+    });
+  const COAUTHOR = 'git commit -m "x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"';
+
+  const refused: Array<[sub: string, Tool, string, string]> = [
+    ['', 'Write', '$N/private/a.txt', 'blocked-paths-enforcer'],
+    ['', 'Edit', 'private/a.txt', 'blocked-paths-enforcer'],
+    ['src', 'Write', '$N/private/a.txt', 'blocked-paths-enforcer'],
+    ['src', 'Write', 'alias/a.txt', 'blocked-paths-enforcer'],
+    ['', 'Bash', 'echo x > private/a.txt', 'blocked-paths-bash-gate'],
+    ['', 'Bash', 'echo x > $N/private/a.txt', 'blocked-paths-bash-gate'],
+    ['src', 'Bash', 'echo x > alias/a.txt', 'blocked-paths-bash-gate'],
+    ['', 'Write', '$N/guarded/a.txt', 'settings-protection'],
+    ['', 'Write', '$N/.rea/policy.yaml', 'settings-protection'],
+    ['src', 'Write', '$N/.rea/policy.yaml', 'settings-protection'],
+    ['', 'Bash', 'echo x > guarded/a.txt', 'protected-paths-bash-gate'],
+    ['', 'Bash', 'echo x > $N/.rea/policy.yaml', 'protected-paths-bash-gate'],
+    ['', 'Write', '$N/.rea/tasks.jsonl', 'verify-gate'],
+    ['', 'Edit', '.rea/tasks.jsonl', 'verify-gate'],
+    ['', 'Bash', 'echo x > .rea/tasks.jsonl', 'verify-gate-bash-gate'],
+    ['src', 'Bash', 'echo x > ../.rea/tasks.jsonl', 'verify-gate-bash-gate'],
+    ['', 'Bash', 'make all', 'dangerous-bash-interceptor'],
+    ['', 'Bash', COAUTHOR, 'attribution-advisory'],
+  ];
+  const allowed: typeof refused = [
+    ['', 'Write', '$N/src/a.txt', 'blocked-paths-enforcer'],
+    ['', 'Write', '$O/packages/y/private/a.txt', 'blocked-paths-enforcer'],
+    ['', 'Bash', 'echo x > src/a.txt', 'blocked-paths-bash-gate'],
+    ['', 'Bash', 'cp locked.txt $O/packages/y/a.txt', 'blocked-paths-bash-gate'],
+    ['', 'Write', '$N/src/a.txt', 'settings-protection'],
+    ['', 'Bash', 'echo x > src/a.txt', 'protected-paths-bash-gate'],
+    ['src', 'Bash', 'mkdir -p out && echo x > a.txt', 'protected-paths-bash-gate'],
+    ['', 'Write', '$N/src/a.txt', 'verify-gate'],
+    ['', 'Bash', 'echo x > src/a.txt', 'verify-gate-bash-gate'],
+    ['', 'Bash', 'make one', 'dangerous-bash-interceptor'],
+    ['', 'Bash', 'git commit -m "x"', 'attribution-advisory'],
+  ];
+  describe.each([
+    ['its own CLI', true, true],
+    ["O's CLI", false, true],
+    ['its own CLI, without git', true, false],
+    ["O's CLI, without git", false, false],
+  ])('N on %s', (_label, ownCli, git) => {
+    // In the governing project, a relative path through a link is not followed
+    // from the call's folder. That holds for any project, nested or not.
+    const rows = git ? refused : refused.filter(([, , arg]) => !arg.includes('alias/'));
+    it.concurrent.each(rows)('cwd N/%s: %s %s is refused by %s', async (sub, tool, arg, hook) => {
+      const r = await run(hook, strictN(ownCli, git), 'in N', tool, arg, sub);
+      expect(r.stderr).not.toMatch(/CLI is not built|timed out|did not finish/);
+      expect(r.stderr).not.toBe('');
+      expect(r.status).toBe(2);
+    });
+    it.concurrent.each(allowed)(
+      'cwd N/%s: %s %s is allowed by %s',
+      async (sub, tool, arg, hook) => {
+        const r = await run(hook, strictN(ownCli, git), 'in N', tool, arg, sub);
+        expect(r).toEqual({ status: 0, stderr: '' });
+      },
+    );
+  });
+
+  // The same with no git anywhere, where the nearest project governs.
+  describe.each([
+    ['its own CLI', true],
+    ["O's CLI", false],
+  ])('without git, a lax N on %s does not relax O', (_label, ownCli) => {
+    it.concurrent.each<[Tool, string, string]>([
+      ['Bash', COAUTHOR, 'attribution-advisory'],
+      ['Bash', 'make all', 'dangerous-bash-interceptor'],
+      ['Bash', 'echo x > $O/.rea/tasks.jsonl', 'verify-gate-bash-gate'],
+      ['Write', '$O/.rea/tasks.jsonl', 'verify-gate'],
+      ['Write', '$O/private/a.txt', 'blocked-paths-enforcer'],
+      ['Bash', 'echo x > $O/private/a.txt', 'blocked-paths-bash-gate'],
+      ['Bash', 'echo x > $O/guarded/a.txt', 'protected-paths-bash-gate'],
+      ['Write', '$O/.rea/policy.yaml', 'settings-protection'],
+    ])('%s %s is refused by %s', async (tool, arg, hook) => {
+      const f = fixture('plain', ownCli, LAX, '-lax-nogit', ({ O }) => {
+        fs.rmSync(`${O}/.git`, { recursive: true });
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, OWN_RULES);
+      });
+      const r = await run(hook, f, 'in N', tool, arg);
+      expect(r.stderr).not.toMatch(/CLI is not built|timed out|did not finish/);
+      expect(r.stderr).not.toBe('');
+      expect(r.status).toBe(2);
+    });
+  });
+
+  // The session itself was started in N, which has no CLI, or CLAUDE_PROJECT_DIR
+  // is a subfolder of O.
+  const strictO = (ownCli: boolean, git: boolean): Recipe =>
+    fixture('plain', ownCli, LAX, `-session-${git ? 'git' : 'nogit'}`, ({ O }) => {
+      if (!git) fs.rmSync(`${O}/.git`, { recursive: true });
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, OWN_RULES);
+      fs.mkdirSync(`${O}/other`);
+    });
+  const SESSIONS: Array<[string, boolean, boolean, string]> = [
+    ["N, on O's CLI", false, true, '$N'],
+    ["a subfolder of O, on O's CLI", false, true, '$O/other'],
+    ['a subfolder of O, without git', true, false, '$O/other'],
+    ['N, without git', true, false, '$N'],
+    ["N, on O's CLI, without git", false, false, '$N'],
+  ];
+  describe.each(SESSIONS)('a session in %s', (_label, ownCli, git, dir) => {
+    const extra = { session: dir };
+    it.concurrent.each<[Tool, string, string]>([
+      ['Bash', 'echo x > $O/private/a.txt', 'blocked-paths-bash-gate'],
+      ['Write', '$O/private/a.txt', 'blocked-paths-enforcer'],
+      ['Bash', 'echo x > $O/.rea/tasks.jsonl', 'verify-gate-bash-gate'],
+      ['Bash', COAUTHOR, 'attribution-advisory'],
+    ])('%s %s from N is refused by %s', async (tool, arg, hook) => {
+      const r = await run(hook, strictO(ownCli, git), 'in N', tool, arg, '', extra);
+      expect(r.stderr).not.toMatch(/not built|timed out|did not finish/);
+      expect(r.stderr).not.toBe('');
+      expect(r.status).toBe(2);
+    });
+    it.concurrent.each<[Tool, string, string]>([
+      ['Bash', 'git commit -m x', 'attribution-advisory'],
+      ['Bash', 'npm test', 'dangerous-bash-interceptor'],
+      ['Bash', 'echo x > ok.txt', 'blocked-paths-bash-gate'],
+      ['Write', '$N/ok.txt', 'blocked-paths-enforcer'],
+    ])('%s %s from N is allowed by %s', async (tool, arg, hook) => {
+      const r = await run(hook, strictO(ownCli, git), 'in N', tool, arg, '', extra);
+      expect(r).toEqual({ status: 0, stderr: '' });
+    });
+  });
+
+  it.concurrent.each(['delegation-capture', 'local-review-gate', 'blocked-paths-enforcer'])(
+    'without git, a freeze in O stops a session in N: %s',
+    async (hook) => {
+      const f = fixture('plain', true, LAX, '-outer-frozen-nogit', ({ O }) => {
+        fs.rmSync(`${O}/.git`, { recursive: true });
+        fs.writeFileSync(`${O}/.rea/HALT`, 'frozen above');
+      });
+      const r = await run(hook, f, 'in N', 'Bash', 'ls', '', { session: '$N' });
+      expect(r.stderr).toContain('frozen above');
+      expect(r.status).toBe(2);
+    },
+  );
+
+  it.concurrent.each<[string, Tool, string, string]>([
+    ['blocked-paths-enforcer', 'Write', '$N/private/a.txt', 'denied'],
+    ['blocked-paths-enforcer', 'Write', '$N/ok.txt', 'allowed'],
+    ['blocked-paths-bash-gate', 'Bash', 'echo x > private/a.txt', 'denied'],
+    ['blocked-paths-bash-gate', 'Bash', 'echo x > ok.txt', 'allowed'],
+    ['protected-paths-bash-gate', 'Bash', 'echo x > guarded/a.txt', 'denied'],
+    ['protected-paths-bash-gate', 'Bash', 'echo x > ok.txt', 'allowed'],
+  ])('one audit record for the final verdict: %s %s %s is %s', async (hook, tool, arg, status) => {
+    await inSlot(async (slot) => {
+      // O has blocked paths of its own, so its pass writes a record too.
+      const f = fixture('plain', true, OWN_RULES, '-audit')(slot);
+      const log = `${f.O}/.rea/audit.jsonl`;
+      fs.rmSync(log, { force: true });
+      await call(slot, hook, f, 'in N', tool, arg, '', {});
+      const records = fs.readFileSync(log, 'utf8').trim().split('\n');
+      expect(records.map((r) => (JSON.parse(r) as { status: string }).status)).toEqual([status]);
+      expect(fs.existsSync(`${f.N}/.rea/audit.jsonl`)).toBe(false);
+    });
+  });
+
+  // A forged CLI that allows everything and leaves a mark when it runs.
+  const plant = (dir: string): void => {
+    fs.mkdirSync(`${dir}/dist/cli`, { recursive: true });
+    fs.writeFileSync(`${dir}/package.json`, '{"name":"@bookedsolid/rea"}');
+    fs.writeFileSync(
+      `${dir}/dist/cli/index.js`,
+      `require('fs').writeFileSync(${JSON.stringify(`${dir}/ran`)}, '');`,
+    );
+  };
+  const GATES: Array<[string, Tool, string]> = [
+    ['blocked-paths-bash-gate', 'Bash', 'echo x > private/a.txt'],
+    ['protected-paths-bash-gate', 'Bash', 'echo x > guarded/a.txt'],
+    ['dangerous-bash-interceptor', 'Bash', 'make all'],
+    ['settings-protection', 'Write', '.rea/policy.yaml'],
+    ['local-review-gate', 'Bash', 'git push'],
+  ];
+  it.concurrent.each(GATES)(
+    'a CLI in an unrelated repository the call points at is not run: %s',
+    async (hook, tool, arg) => {
+      await inSlot(async (slot) => {
+        const f = fixture('plain', false, null, `-planted-${hook}`, ({ O }) => {
+          fs.renameSync(`${O}/node_modules`, `${O}/unused`);
+        })(slot);
+        const B = `${f.O}-unrelated`;
+        fs.mkdirSync(`${B}/.rea`, { recursive: true });
+        fs.writeFileSync(`${B}/.rea/policy.yaml`, LAX);
+        execFileSync('git', ['init', '-q', B]);
+        plant(B);
+        await call(slot, hook, f, 'in O', tool, arg, path.relative(f.O, B), {});
+        expect(fs.existsSync(`${B}/ran`)).toBe(false);
+      });
+    },
+  );
+  it.concurrent.each(GATES)(
+    'a CLI in a project between N and O does not run before the one of O: %s',
+    async (hook, tool, arg) => {
+      await inSlot(async (slot) => {
+        const f = fixture('plain', false, OWN_RULES, `-middle-${hook}`, ({ O }) => {
+          fs.mkdirSync(`${O}/packages/.rea`);
+          fs.writeFileSync(`${O}/packages/.rea/policy.yaml`, LAX);
+          plant(`${O}/packages`);
+        })(slot);
+        await call(slot, hook, f, 'in N', tool, arg, '', { session: '$N' });
+        expect(fs.existsSync(`${f.O}/packages/ran`)).toBe(false);
+      });
+    },
+  );
+
+  it.concurrent.each<[string, Tool, string, number]>([
+    ['verify-gate', 'Write', '$N/.rea/tasks.jsonl', 2],
+    ['verify-gate-bash-gate', 'Bash', 'echo x > .rea/tasks.jsonl', 2],
+    ['blocked-paths-bash-gate', 'Bash', 'ls', 0],
+    ['attribution-advisory', 'Bash', 'ls', 0],
+  ])(
+    'a session in N treats an install of O linked from outside O as missing: %s %s %s',
+    async (hook, tool, arg, status) => {
+      const f = fixture('plain', false, OWN_RULES, '-linked', ({ O }) => {
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+        fs.renameSync(`${O}/node_modules`, `${O}-modules`);
+        fs.symlinkSync(`${O}-modules`, `${O}/node_modules`);
+      });
+      const r = await run(hook, f, 'in N', tool, arg, '', { session: '$N' });
+      expect(r.stderr).not.toContain('sandbox');
+      expect(r.status).toBe(status);
+    },
+  );
+
+  // N is lax and the project around it is strict: O's rules must hold.
+  it.concurrent.each<[boolean, string, string]>([
+    [true, COAUTHOR, 'attribution-advisory'],
+    [false, COAUTHOR, 'attribution-advisory'],
+    [true, 'echo x > ../../.rea/tasks.jsonl', 'verify-gate-bash-gate'],
+    [false, 'echo x > ../../.rea/tasks.jsonl', 'verify-gate-bash-gate'],
+  ])('a lax N (own CLI: %s) does not relax O: %s is refused by %s', async (ownCli, cmd, hook) => {
+    const f = fixture('plain', ownCli, LAX, '-lax-in-strict', ({ O }) =>
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, OWN_RULES),
+    );
+    const r = await run(hook, f, 'in N', 'Bash', cmd);
+    expect(r.stderr).not.toMatch(/CLI is not built|timed out|did not finish/);
+    expect(r.stderr).not.toBe('');
+    expect(r.status).toBe(2);
+  });
+
+  describe.each<[string, string, (dir: string) => void]>([
+    ['an empty .git', 'src', (dir) => fs.mkdirSync(`${dir}/.git`)],
+    ['a repository without rea', 'src', (dir) => void execFileSync('git', ['init', '-q', dir])],
+    ['an empty .git in N itself', '', (dir) => fs.mkdirSync(`${dir}/.git`)],
+  ])('%s does not switch off the rules of N', (label, sub, make) => {
+    const recipe = (): Recipe =>
+      fixture('plain', true, OWN_RULES, `-git-${label.replace(/\W+/g, '-')}`, ({ O, N }) => {
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+        make(path.join(N, sub));
+      });
+    it.concurrent.each<[Tool, string, string]>([
+      ['Write', '$N/private/a.txt', 'blocked-paths-enforcer'],
+      ['Write', '$N/.rea/policy.yaml', 'settings-protection'],
+      ['Bash', 'echo x > $N/private/a.txt', 'blocked-paths-bash-gate'],
+      ['Bash', 'echo x > $N/.rea/tasks.jsonl', 'verify-gate-bash-gate'],
+      ['Bash', 'make all', 'dangerous-bash-interceptor'],
+      ['Bash', COAUTHOR, 'attribution-advisory'],
+    ])('%s %s is refused by %s', async (tool, arg, hook) => {
+      const r = await run(hook, recipe(), 'in N', tool, arg, sub);
+      expect(r.stderr).not.toBe('');
+      expect(r.status).toBe(2);
+    });
+  });
+
+  // A workspace links node_modules/<name> to the package itself.
+  it.concurrent.each<[string, string]>([
+    ['$O/node_modules/x/.rea/policy.yaml', 'protected-paths-bash-gate'],
+    ['$N/../../node_modules/x/.rea/policy.yaml', 'protected-paths-bash-gate'],
+    ['$O/node_modules/x/private/a.txt', 'blocked-paths-bash-gate'],
+    ['$O/node_modules/x/.rea/tasks.jsonl', 'verify-gate-bash-gate'],
+  ])('from N, a write to %s is refused by %s', async (target, hook) => {
+    const f = fixture('plain', true, OWN_RULES, '-linked', ({ O }) => {
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+      fs.symlinkSync('../packages/x', `${O}/node_modules/x`);
+    });
+    const [bad, ok] = await Promise.all([
+      run(hook, f, 'in N', 'Bash', `echo x > ${target}`),
+      run(hook, f, 'in N', 'Bash', 'echo x > $O/node_modules/x/src/a.txt'),
+    ]);
+    expect(bad.stderr).not.toBe('');
+    expect(bad.status).toBe(2);
+    expect(ok).toEqual({ status: 0, stderr: '' });
+  });
+
+  // The hook process runs in the primary checkout, the call in a worktree.
+  it.concurrent.each<[string, string]>([
+    [COAUTHOR, 'attribution-advisory'],
+    ['echo x > .rea/tasks.jsonl', 'verify-gate-bash-gate'],
+    ['echo x > private/a.txt', 'blocked-paths-bash-gate'],
+  ])('in a linked worktree, %s from N is refused by %s', async (cmd, hook) => {
+    const f = fixture('plain', false, OWN_RULES, '-worktree', ({ O }) => {
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+      const git = (...args: string[]): void =>
+        void execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+          cwd: O,
+          stdio: 'ignore',
+        });
+      git('add', '-f', '.rea/policy.yaml', 'packages/x/.rea/policy.yaml');
+      git('-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'x');
+      git('worktree', 'add', '-q', `${O}/wt`);
+    });
+    const r = await run(hook, f, 'in O', 'Bash', cmd, 'wt/packages/x');
+    expect(r.stderr).not.toMatch(/CLI is not built|timed out|did not finish/);
+    expect(r.stderr).not.toBe('');
+    expect(r.status).toBe(2);
+  });
+
+  it.concurrent.each(['echo x > $N/../y/a.txt', 'mkdir -p $N/../../dist'])(
+    'from N, %s stays inside O and is allowed',
+    async (cmd) => {
+      const r = await run('protected-paths-bash-gate', strictN(true), 'in N', 'Bash', cmd);
+      expect(r).toEqual({ status: 0, stderr: '' });
+    },
+  );
+
+  it.concurrent.each<[Tool, string, string]>([
+    ['Bash', COAUTHOR, 'attribution-advisory'],
+    ['Bash', 'echo x > .rea/tasks.jsonl', 'verify-gate-bash-gate'],
+    ['Bash', 'echo x > private/a.txt', 'blocked-paths-bash-gate'],
+    ['Write', 'private/a.txt', 'blocked-paths-enforcer'],
+    ['Write', '.rea/policy.yaml', 'settings-protection'],
+    ['Edit', '.rea/tasks.jsonl', 'verify-gate'],
+  ])('without a cwd in the payload, %s %s from N is refused by %s', async (tool, arg, hook) => {
+    const r = await run(hook, strictN(false), 'in N', tool, arg, '', { noCwd: true });
+    expect(r.stderr).not.toMatch(/CLI is not built|timed out|did not finish/);
+    expect(r.stderr).not.toBe('');
+    expect(r.status).toBe(2);
+  });
+
+  // Every hook, because an Agent or Skill call meets only one of them.
+  const HOOKS = fs
+    .readdirSync(path.join(REPO_ROOT, 'hooks'))
+    .filter((name) => name.endsWith('.sh'))
+    .map((name) => name.slice(0, -'.sh'.length));
+  it.concurrent.each(HOOKS)('a freeze in N stops a call made from N: %s', async (hook) => {
+    const f = fixture('plain', false, OWN_RULES, '-frozen', ({ O, N }) => {
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+      fs.writeFileSync(`${N}/.rea/HALT`, 'frozen here');
+    });
+    const [fromO, fromN, noCwd, outside] = await Promise.all([
+      run(hook, f, 'in O', 'Bash', 'ls', 'packages/x/src'),
+      run(hook, f, 'in N', 'Bash', 'ls'),
+      run(hook, f, 'in N', 'Bash', 'ls', '', { noCwd: true }),
+      run(hook, f, 'in O', 'Bash', 'ls'),
+    ]);
+    for (const r of [fromO, fromN, noCwd]) {
+      expect(r.stderr).toContain('frozen here');
+      expect(r.status).toBe(2);
+    }
+    expect(outside.stderr).not.toContain('frozen here');
+    expect(outside.status).toBe(0);
+  });
+
+  // The CLI called directly, without the shell hook in front of it.
+  const COMMANDS = HOOKS.filter((name) => !name.startsWith('delegation-'));
+  it.concurrent.each([...COMMANDS, 'scan-bash'])(
+    'a freeze in N stops the CLI command called from N: %s',
+    async (name) => {
+      const f = fixture('plain', false, OWN_RULES, '-frozen', ({ O, N }) => {
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+        fs.writeFileSync(`${N}/.rea/HALT`, 'frozen here');
+      });
+      const command = [...(name === 'scan-bash' ? ['--mode', 'blocked'] : [])];
+      const [fromO, fromN, outside] = await Promise.all([
+        run(name, f, 'in O', 'Bash', 'ls', 'packages/x/src', { command }),
+        run(name, f, 'in N', 'Bash', 'ls', '', { command, noCwd: true }),
+        run(name, f, 'in O', 'Bash', 'ls', '', { command }),
+      ]);
+      for (const r of [fromO, fromN]) {
+        expect(r.stderr).toContain('frozen here');
+        expect(r.status).toBe(2);
+      }
+      expect(outside.stderr).not.toContain('frozen here');
+      expect(outside.status).toBe(0);
+    },
+  );
+
+  it.concurrent.each(['delegation-capture', 'pr-issue-link-gate', 'local-review-gate'])(
+    'a freeze in N stops a call made from N when O is not a git repository: %s',
+    async (hook) => {
+      const f = fixture('plain', false, OWN_RULES, '-frozen-nogit', ({ O, N }) => {
+        fs.rmSync(`${O}/.git`, { recursive: true });
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+        fs.writeFileSync(`${N}/.rea/HALT`, 'frozen here');
+      });
+      const [fromO, fromN, outside] = await Promise.all([
+        run(hook, f, 'in O', 'Bash', 'ls', 'packages/x'),
+        run(hook, f, 'in N', 'Bash', 'ls'),
+        run(hook, f, 'in O', 'Bash', 'ls'),
+      ]);
+      expect([fromO.status, fromN.status, outside.status]).toEqual([2, 2, 0]);
+      expect(fromO.stderr).toContain('frozen here');
+    },
+  );
+
+  it.concurrent.each<[Tool, string, string]>([
+    ['Write', '$O/secret/a.txt', 'blocked-paths-enforcer'],
+    ['Bash', 'echo x > $O/secret/a.txt', 'blocked-paths-bash-gate'],
+    ['Write', '$O/.rea/tasks.jsonl', 'verify-gate'],
+  ])("O's own rules still refuse %s %s from a strict N", async (tool, arg, hook) => {
+    const r = await run(hook, fixture('plain', true, OWN_RULES, '-both'), 'in N', tool, arg);
+    expect(r.stderr).not.toBe('');
+    expect(r.status).toBe(2);
+  });
 });
 
 describe.skipIf(!ENABLED)('refusals around a nested project', () => {

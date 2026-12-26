@@ -299,8 +299,8 @@ describe.each([
 });
 
 // The two agree except for a plain folder with its own policy or HALT: Node
-// takes the git toplevel, as it did before. The shell then only picks which
-// policy its pre-checks read; Node decides the call.
+// takes the git toplevel. The gates then add the folder's own rules on top
+// (src/hooks/_lib/nested-rules.ts), so neither project's rules are lost.
 describe('the root the shell and Node each resolve', () => {
   function shellRoot(cwd: string, payloadCwd: string): string {
     const r = spawnSync(

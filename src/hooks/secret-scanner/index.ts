@@ -55,6 +55,7 @@
 import type { Buffer } from 'node:buffer';
 import path from 'node:path';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { nestedRuleRoots } from '../_lib/nested-rules.js';
 import { resolveHookRoots } from '../../lib/worktree-roots.js';
 import {
   parseWriteHookPayload,
@@ -471,7 +472,8 @@ export async function runSecretScanner(
   // kill switch key off the COMMON (repository) root.
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
   // 1. HALT check — fail-closed (exit 2).
-  const halt = checkHaltRoots(reaRoot, commonRoot);
+  const nested = nestedRuleRoots(payloadCwd, options.reaRoot);
+  const halt = checkHaltRoots(reaRoot, commonRoot, nested);
   if (halt.halted) {
     writeStderr(formatHaltBanner(halt.reason));
     return { exitCode: 2, stderr, matches: [] };

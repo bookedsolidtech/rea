@@ -72,7 +72,7 @@ export interface ReaRoots {
  * else (the caller's existing "treat startDir as root" behavior).
  */
 export function resolveLocalRoot(startDir: string): string {
-  const top = tryGit(startDir, ['rev-parse', '--show-toplevel']);
+  const top = gitToplevel(startDir);
   if (top.length > 0) return top;
   let dir = path.resolve(startDir);
   // Walk up to the nearest `.rea/` (mirrors the bash rea_root()).
@@ -410,6 +410,11 @@ export function listSiblingWorktreeRoots(
     roots.push(root);
   }
   return roots;
+}
+
+/** The toplevel of the repository `dir` is in, or '' when it is in none. */
+export function gitToplevel(dir: string): string {
+  return tryGit(dir, ['rev-parse', '--show-toplevel']);
 }
 
 function tryGit(cwd: string, args: string[]): string {

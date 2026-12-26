@@ -45,6 +45,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { nestedRuleRoots } from '../_lib/nested-rules.js';
 import { resolveHookRoots } from '../../lib/worktree-roots.js';
 import {
   parseWriteHookPayload,
@@ -233,7 +234,11 @@ export async function runArchitectureReviewGate(
       // the HALT probe preceded parsing. Roots come from the env
       // ladder (no payload cwd is available on this path).
       const frozen = resolveHookRoots(undefined, options.reaRoot);
-      const frozenHalt = checkHaltRoots(frozen.localRoot, frozen.commonRoot);
+      const frozenHalt = checkHaltRoots(
+        frozen.localRoot,
+        frozen.commonRoot,
+        nestedRuleRoots('', options.reaRoot),
+      );
       if (frozenHalt.halted) {
         writeStderr(formatHaltBanner(frozenHalt.reason));
         return { exitCode: 2, stderr, matched: null };
@@ -248,7 +253,8 @@ export async function runArchitectureReviewGate(
   //    empty-file_path no-op comes AFTER the probe so a frozen repo
   //    denies unconditionally (round-21 P3).
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
-  const halt = checkHaltRoots(reaRoot, commonRoot);
+  const nested = nestedRuleRoots(payloadCwd, options.reaRoot);
+  const halt = checkHaltRoots(reaRoot, commonRoot, nested);
   if (halt.halted) {
     writeStderr(formatHaltBanner(halt.reason));
     return { exitCode: 2, stderr, matched: null };

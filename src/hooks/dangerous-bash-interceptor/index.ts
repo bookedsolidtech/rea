@@ -52,6 +52,7 @@
 
 import type { Buffer } from 'node:buffer';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { nestedRuleRoots } from '../_lib/nested-rules.js';
 import { resolveHookRoots } from '../../lib/worktree-roots.js';
 import {
   parseHookPayload,
@@ -896,7 +897,8 @@ export async function runDangerousBashInterceptor(
   // kill switch key off the COMMON (repository) root.
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
   // 1. HALT check.
-  const halt = checkHaltRoots(reaRoot, commonRoot);
+  const nested = nestedRuleRoots(payloadCwd, options.reaRoot);
+  const halt = checkHaltRoots(reaRoot, commonRoot, nested);
   if (halt.halted) {
     writeStderr(formatHaltBanner(halt.reason));
     return { exitCode: 2, stderr, violations: [] };
@@ -924,7 +926,8 @@ export async function runDangerousBashInterceptor(
   );
 
   // 6. Delegate patterns + sanctioned-run detection (bug H17).
-  const delegatePatterns = loadDelegatePatterns(reaRoot);
+  const policyRoots = [reaRoot, ...nested];
+  const delegatePatterns = [...new Set(policyRoots.flatMap(loadDelegatePatterns))];
   const delegateHits = analyzeDelegateSegments(cmd, delegatePatterns);
 
   // 7. Run every rule.
