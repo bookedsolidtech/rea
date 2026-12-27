@@ -1,5 +1,28 @@
 # @bookedsolid/rea
 
+## 0.54.6
+
+### Patch Changes
+
+- c68afc3: [security] In a subfolder project, the rules of the project around it now hold without a usable rea install, and an install that is too old no longer skips rules.
+  - An install from before 0.54.4 reads the rules of one project only. When a subfolder project and the project around it both have rules, such an install now counts as missing. The message says which install to update.
+  - Without a usable install, the path hooks checked `blocked_paths` and `protected_writes` of the subfolder only. They now check those of the projects around it too.
+  - That check now also handles paths relative to the current folder, wildcards such as `*.pem`, links to a blocked folder, and different upper and lower case.
+  - The policy reader that hooks use when neither the CLI nor PyYAML is available now reads lists in brackets and nested lists. `rea doctor` says so.
+  - When the policy file exists but cannot be read, a hook or git hook that works without the CLI now treats its gate as `enforce` instead of `off`.
+  - `runtime.allow_global_cli: false` in a project around the subfolder now counts there too.
+  - Without a usable install, `dangerous-bash-interceptor` refuses the commands in `delegate_to_subagent` of every project and ignores case, so `Git push -f` is caught too. It now allows the audited package manager commands that the other hooks already allowed, such as `pnpm install`. Before, it refused the install that restores rea. `bootstrap_allowlist.enabled: false` in any project around the call turns that off, in every hook. Plain `git status`, `git log`, `git diff` and `git show` are allowed as well.
+  - The check that an install knows a hook no longer pipes the help text through `grep -q`, which could fail by chance on a busy machine and refuse a harmless command.
+  - Without a usable install and without `jq`, the hooks now read the command or path with python3 or Node instead of searching the whole payload.
+
+- c68afc3: The process skills now use the task commands correctly, and `/rea-implement` and `/rea-code-review` run in a context of their own.
+
+  `/rea-to-spec` sets the spec on the task that `/rea-grill` already added instead of adding a second one. `/rea-implement`, `/rea-to-tickets` and `/rea-wayfinder` read dependencies with `rea tasks list --json`, because the plain list does not show them. The example for a dependent ticket now has `--requires-spec`. Small tasks without a spec, decision tickets and the tickets `/rea-wayfinder` creates now have complete steps from start to close.
+
+  The section that rea writes to `CLAUDE.md` now says to run `rea review` through the provider the repo uses.
+
+  `/rea-implement` now leaves a ticket open until `/rea-code-review` passes it, so the tickets it blocks stay blocked. The review also covers tickets without a spec. `/rea-to-tickets` closes the task for the whole goal once it is sliced.
+
 ## 0.54.5
 
 ### Patch Changes
@@ -4300,13 +4323,13 @@ codex-review --also-set-cache`) on every push, produced a 1,250-line bash
 
   This release replaces the entire stack with a stateless gate:
 
-                                                                                                                                      git push
-                                                                                                                                        → .husky/pre-push → rea hook push-gate
-                                                                                                                                        → codex exec review --base <ref> --json
-                                                                                                                                        → parse verdict from streamed findings
-                                                                                                                                        → block on [P1] (blocking) or [P2] when concerns_blocks=true
-                                                                                                                                        → write .rea/last-review.json + audit record
-                                                                                                                                        → exit 0 / 1 (HALT) / 2 (blocked)
+                                                                                                                                        git push
+                                                                                                                                          → .husky/pre-push → rea hook push-gate
+                                                                                                                                          → codex exec review --base <ref> --json
+                                                                                                                                          → parse verdict from streamed findings
+                                                                                                                                          → block on [P1] (blocking) or [P2] when concerns_blocks=true
+                                                                                                                                          → write .rea/last-review.json + audit record
+                                                                                                                                          → exit 0 / 1 (HALT) / 2 (blocked)
 
   Codex is run fresh on every push. No cache. No SHA matching. No receipt
   consultation. When the gate blocks, Claude reads stderr + the
