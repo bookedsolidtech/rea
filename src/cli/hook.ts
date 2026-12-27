@@ -38,6 +38,7 @@ import { parse as parseYaml } from 'yaml';
 import { parsePrePushStdin, runPushGate } from '../hooks/push-gate/index.js';
 import { runBlockedScan, runProtectedScan, type Verdict } from '../hooks/bash-scanner/index.js';
 import { checkHaltRoots, formatHaltBanner } from '../hooks/_lib/halt-check.js';
+import { nestedRuleRoots } from '../hooks/_lib/nested-rules.js';
 import { resolveHookRoots, resolveReaRoots, resolveCommonRoot, resolveLocalRoot, listSiblingWorktreeRoots } from '../lib/worktree-roots.js';
 import { resolveProtectedPatterns } from '../hooks/_lib/protected-paths.js';
 import { runHookPrIssueLinkGate } from '../hooks/pr-issue-link-gate/index.js';
@@ -286,7 +287,8 @@ export async function runHookScanBash(options: HookScanBashOptions): Promise<voi
   // shim refuses like settings-protection does. Policy keys off the
   // LOCAL root; the kill switch probes BOTH roots (repo-wide, 0.54.0).
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
-  const halt = checkHaltRoots(reaRoot, commonRoot);
+  const nested = nestedRuleRoots(payloadCwd, options.reaRoot);
+  const halt = checkHaltRoots(reaRoot, commonRoot, nested);
   if (halt.halted) {
     process.stderr.write(formatHaltBanner(halt.reason));
     const haltVerdict: Verdict = {

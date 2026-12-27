@@ -58,6 +58,11 @@ INPUT=$(cat)
 #     session works in a linked worktree. May rewrite REA_ROOT/proj and
 #     exits 2 on a HALT discovered at the accepted root.
 shim_worktree_handoff
+# An older, customized shim-runtime.sh may not define these.
+if declare -F _shim_check_policy_roots_halt >/dev/null 2>&1; then
+  _shim_set_policy_roots
+  _shim_check_policy_roots_halt
+fi
 
 # 2b. Early default-bypass-env-var short-circuit. We can only check the
 #     DEFAULT var name (REA_SKIP_LOCAL_REVIEW) this early because the

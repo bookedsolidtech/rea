@@ -134,8 +134,19 @@ export function formatHaltBanner(reason: string): string {
  * Callers that already resolved both roots pass `commonRoot` to skip
  * re-resolution; hook bodies that only carry a single root can call
  * with just `localRoot` and let this helper derive the common one.
+ *
+ * `nested` lists the other projects around the call (`nestedRuleRoots`): a
+ * freeze in any of them stops it too.
  */
-export function checkHaltRoots(localRoot: string, commonRoot?: string): HaltState {
+export function checkHaltRoots(
+  localRoot: string,
+  commonRoot?: string,
+  nested: readonly string[] = [],
+): HaltState {
+  for (const root of nested) {
+    const state = checkHalt(root);
+    if (state.halted) return state;
+  }
   const local = checkHalt(localRoot);
   if (local.halted) return local;
   const common =

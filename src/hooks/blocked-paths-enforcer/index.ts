@@ -41,6 +41,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { withNestedRules, type NestedPass } from '../_lib/nested-rules.js';
 import { resolveHookRoots, listSiblingWorktreeRoots } from '../../lib/worktree-roots.js';
 import {
   parseWriteHookPayload,
@@ -58,6 +59,8 @@ import {
 import { appendAuditRecord, InvocationStatus, Tier } from '../../audit/append.js';
 
 export interface BlockedPathsEnforcerOptions {
+  /** Internal: this pass applies a nested project's rules (nested-rules.ts). */
+  nested?: NestedPass;
   reaRoot?: string;
   stdinOverride?: string | Buffer;
   stderrWrite?: (s: string) => void;
@@ -152,6 +155,10 @@ function loadBlockedPathsPermissive(reaRoot: string): string[] {
 export async function runBlockedPathsEnforcer(
   options: BlockedPathsEnforcerOptions = {},
 ): Promise<BlockedPathsEnforcerResult> {
+  return withNestedRules(options, checkCall);
+}
+
+async function checkCall(options: BlockedPathsEnforcerOptions): Promise<BlockedPathsEnforcerResult> {
   let stderr = '';
   const writeStderr = (s: string): void => {
     stderr += s;
@@ -185,6 +192,7 @@ export async function runBlockedPathsEnforcer(
   // Policy/path checks key off the LOCAL (worktree) root; audit and the
   // kill switch key off the COMMON (repository) root.
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
+  const auditRoot = options.nested?.auditRoot ?? commonRoot;
   // Round-10 P1: sibling worktrees' governed state is in scope too;
   // zero-cost in plain repos (stat-gated on .git/worktrees).
   const siblingRoots = listSiblingWorktreeRoots(commonRoot, reaRoot);
@@ -310,7 +318,7 @@ export async function runBlockedPathsEnforcer(
       writeStderr('  This path is protected by policy. To modify it, a human must\n');
       writeStderr('  either update blocked_paths in policy.yaml or edit the file directly.\n');
     }
-    await maybeAudit(commonRoot, 'denied', matched, filePath);
+    await maybeAudit(auditRoot, 'denied', matched, filePath);
     return { exitCode: 2, stderr, matched };
   }
 
@@ -333,11 +341,11 @@ export async function runBlockedPathsEnforcer(
     writeStderr('\n');
     writeStderr('  Rule: an intermediate directory of the path is a symlink\n');
     writeStderr('        whose target falls inside a blocked policy entry.\n');
-    await maybeAudit(commonRoot, 'denied', symMatched.entry, filePath);
+    await maybeAudit(auditRoot, 'denied', symMatched.entry, filePath);
     return { exitCode: 2, stderr, matched: symMatched.entry };
   }
 
-  await maybeAudit(commonRoot, 'allowed', null, filePath);
+  if (options.nested === undefined) await maybeAudit(auditRoot, 'allowed', null, filePath);
   return { exitCode: 0, stderr, matched: null };
 }
 

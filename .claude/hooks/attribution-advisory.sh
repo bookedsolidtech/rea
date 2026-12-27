@@ -45,12 +45,12 @@ shim_policy_short_circuit() {
   source "$(dirname "$0")/_lib/policy-reader.sh"
   local attr_enabled
   attr_enabled=$(policy_reader_get block_ai_attribution)
-  if [ "$attr_enabled" != "true" ]; then
-    # Attribution blocking disabled (or unreadable on Tier 3 fallback +
-    # missing policy file) — pre-port body exit 0.
-    return 0
-  fi
-  return 1
+  [ "$attr_enabled" = "true" ] && return 1
+  # Another project around the call may want the check.
+  case "$(_shim_other_policy_values block_ai_attribution 2>/dev/null | tr '\n' ' ')" in
+    *true*) return 1 ;;
+  esac
+  return 0
 }
 
 # shellcheck source=_lib/shim-runtime.sh

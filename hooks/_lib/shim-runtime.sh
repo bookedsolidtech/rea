@@ -254,6 +254,29 @@ shim_resolve_cli() {
       return 0
     fi
   fi
+  # A session started inside a subfolder project: the install of a project
+  # around the session, outermost first. Never one the call merely points at:
+  # that would run a file the session has no reason to trust. An install linked
+  # from outside its project would fail the containment check, so it counts as
+  # missing. Only for hooks whose CLI applies the subfolder's rules as well
+  # (nested-rules.ts): any other would drop a rule that only the subfolder has.
+  case "${SHIM_NAME:-}" in
+    settings-protection | blocked-paths-enforcer | verify-gate) ;;
+    blocked-paths-bash-gate | protected-paths-bash-gate | verify-gate-bash-gate) ;;
+    attribution-advisory | dangerous-bash-interceptor) ;;
+    *) return 0 ;;
+  esac
+  local _i _root _inner
+  _inner=$(_rea_canon_dir "$proj")
+  for ((_i = ${#_SHIM_POLICY_ROOTS[@]} - 1; _i > 0; _i--)); do
+    _root="${_SHIM_POLICY_ROOTS[$_i]}"
+    case "$_inner" in "$_root"/*) ;; *) continue ;; esac
+    _shim_try_cli_root "$_root" || continue
+    case "$(_rea_canon_dir "${RESOLVED_CLI_PATH%/*}")" in "$_root"/*) return 0 ;; esac
+    REA_ARGV=()
+    RESOLVED_CLI_PATH=""
+    CLI_RESOLVE_ROOT="$proj"
+  done
   return 0
 }
 
@@ -725,9 +748,24 @@ shim_emit_version_skew_banner_advisory() {
 # tri-state — shadow is OBSERVE-ONLY): no key configured / policy ABSENT / no
 # gate mode → `off`; shadow → `shadow`; enforce → `enforce`; policy present but
 # awk unavailable → `enforce` (bias fail-closed). bash-3.2 / BSD-safe.
+#
+# Without an argument: the strictest mode among the projects around the call.
+# With one: the mode in that project's policy.
 _shim_gate_mode() {
   [ -n "${SHIM_ACTIVE_GATE_KEY:-}" ] || { printf 'off'; return 0; }
-  local _pol="${REA_ROOT}/.rea/policy.yaml"
+  if [ "$#" -eq 0 ]; then
+    local _root _mode _best=off
+    for _root in "${_SHIM_POLICY_ROOTS[@]:-$REA_ROOT}"; do
+      _mode=$(_shim_gate_mode "$_root")
+      case "$_mode" in
+        enforce) _best=enforce; break ;;
+        shadow) _best=shadow ;;
+      esac
+    done
+    printf '%s' "$_best"
+    return 0
+  fi
+  local _pol="$1/.rea/policy.yaml"
   [ -f "$_pol" ] || { printf 'off'; return 0; }
   command -v awk >/dev/null 2>&1 || { printf 'enforce'; return 0; }
   local _m
@@ -1044,6 +1082,74 @@ process.stdin.on("end", () => {
   fi
 }
 
+# Set _SHIM_POLICY_ROOTS: REA_ROOT, plus every other project between the call
+# and the git toplevel (without git, every project above). A pre-check may skip
+# the CLI only when none of them wants the check. The CLI then decides which
+# rules apply. Uses physical paths, so a cwd reached through a link finds the
+# projects it is really in. git runs only when there is a second project, and is
+# asked about the nearest one: the call may be in another worktree than
+# REA_ROOT. A payload cwd that is missing or in no project falls back to the
+# hook's own directory, as in nested-rules.ts.
+_shim_set_policy_roots() {
+  _SHIM_POLICY_ROOTS=("$REA_ROOT")
+  local start dir top near found
+  for start in "${_payload_cwd:-}" . "$REA_ROOT"; do
+    [ -n "$start" ] || continue
+    dir=$(cd "$start" 2>/dev/null && pwd -P) || continue
+    found=() top="" near=""
+    while [ -n "$dir" ]; do
+      if rea_is_project_root "$dir"; then
+        near=${near:-$dir}
+        if ! [ "$dir" -ef "$REA_ROOT" ]; then
+          [ -n "$top" ] || top=$(git -C "$near" rev-parse --show-toplevel 2>/dev/null) \
+            || top=/
+          found+=("$dir")
+        fi
+      fi
+      if [ -n "$top" ] && [ "$dir" -ef "$top" ]; then
+        [ "${#found[@]}" -eq 0 ] || _SHIM_POLICY_ROOTS+=("${found[@]}")
+        return 0
+      fi
+      dir=${dir%/*}
+    done
+    if [ "$top" = / ]; then
+      _SHIM_POLICY_ROOTS+=("${found[@]}")
+      return 0
+    fi
+    # In a project with no other around it.
+    [ -z "$near" ] || [ -n "$top" ] || return 0
+  done
+}
+
+# Refuse while any of those projects is frozen. check_halt and the handoff have
+# probed only the session project and REA_ROOT.
+_shim_check_policy_roots_halt() {
+  local root
+  for root in "${_SHIM_POLICY_ROOTS[@]}"; do
+    [ -f "$root/.rea/HALT" ] || continue
+    printf 'REA HALT: %s\nAll agent operations suspended. Run: rea unfreeze\n' \
+      "$(head -c 1024 "$root/.rea/HALT" 2>/dev/null || echo 'Reason unknown')" >&2
+    exit 2
+  done
+}
+
+# Print a policy value from each of those projects except REA_ROOT, one per
+# line. Needs policy-reader.sh. The reader caches one policy per process, so
+# each read starts clean in a subshell.
+_shim_other_policy_values() {
+  local root
+  [ "${#_SHIM_POLICY_ROOTS[@]}" -gt 1 ] || return 0
+  for root in "${_SHIM_POLICY_ROOTS[@]:1}"; do
+    (
+      export REA_ROOT="$root"
+      _REA_POLICY_FULL_JSON="" _REA_POLICY_LOADED=0 _REA_POLICY_LOADED_TIER=""
+      _REA_POLICY_KV_KEYS=() _REA_POLICY_KV_VALS=()
+      policy_reader_get "$1" 2>/dev/null
+      printf '\n'
+    )
+  done
+}
+
 # Print the first string found in INPUT at the given dotted paths, for hosts
 # without jq (python3, then node). Prints nothing when every path is absent.
 # Returns non-zero when no parser works, the payload is not JSON, or a value
@@ -1203,6 +1309,8 @@ shim_run() {
 
   # 2b. Worktree payload-root handoff (shared with local-review-gate.sh).
   shim_worktree_handoff
+  _shim_set_policy_roots
+  _shim_check_policy_roots_halt
 
   # 2c. A nested project running on the session project's CLI: the call must
   #     also pass that project's rules. The normal flow exits from many

@@ -65,6 +65,7 @@
 
 import type { Buffer } from 'node:buffer';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { withNestedRules, type NestedPass } from '../_lib/nested-rules.js';
 import { resolveHookRoots, listSiblingWorktreeRoots } from '../../lib/worktree-roots.js';
 import {
   parseHookPayload,
@@ -99,6 +100,8 @@ const TASKS_RELATIVE = '.rea/tasks.jsonl';
 const FORCED_REDIRECT = />&?!/;
 
 export interface VerifyGateBashGateOptions {
+  /** Internal: this pass applies a nested project's rules (nested-rules.ts). */
+  nested?: NestedPass;
   reaRoot?: string;
   /**
    * `--command-cwd`: the directory the command runs in, when this gate applies
@@ -148,6 +151,10 @@ function uncertainBanner(reason: string): string {
 export async function runVerifyGateBashGate(
   options: VerifyGateBashGateOptions = {},
 ): Promise<VerifyGateBashGateResult> {
+  return withNestedRules(options, checkCall);
+}
+
+async function checkCall(options: VerifyGateBashGateOptions): Promise<VerifyGateBashGateResult> {
   let stderr = '';
   const writeStderr = (s: string): void => {
     stderr += s;
@@ -178,6 +185,7 @@ export async function runVerifyGateBashGate(
   }
 
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
+  const auditRoot = options.nested?.auditRoot ?? commonRoot;
 
   // HALT — uniform across the hook tier, the kill switch always wins.
   const halt = checkHaltRoots(reaRoot, commonRoot);
@@ -208,7 +216,7 @@ export async function runVerifyGateBashGate(
     metadata: Record<string, unknown>,
   ): Promise<void> => {
     try {
-      await appendAuditRecord(commonRoot, {
+      await appendAuditRecord(auditRoot, {
         tool_name: toolNameForRecord,
         server_name: SERVER_NAME,
         tier: Tier.Write,
@@ -272,7 +280,8 @@ export async function runVerifyGateBashGate(
       // outside the root — where the store-write would slip the scan. reaRoot
       // stays a resolution base, so repo-root-relative + absolute writes are
       // still caught unchanged.
-      cwd: payloadCwd,
+      cwd: options.nested?.cwd ?? payloadCwd,
+      nested: options.nested !== undefined,
       blockedPaths: [TASKS_RELATIVE],
       // A cross-root target (worktree → primary/sibling) is still the task
       // store of THAT stream — union with the same synthetic entry.

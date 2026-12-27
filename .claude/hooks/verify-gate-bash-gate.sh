@@ -63,6 +63,11 @@ shim_is_relevant() {
   case "$mode" in
     shadow | enforce) return 0 ;;
   esac
+  # Another project around the call may want the check.
+  mode=$(_shim_other_policy_values artifact_gates.g2_verify.mode 2>/dev/null || true)
+  case "$mode" in
+    *shadow* | *enforce*) return 0 ;;
+  esac
   # round-53/54: policy_reader's awk tier (used when no CLI/python3 is present —
   # exactly the CLI-missing scenario this shim now fails CLOSED/WARNs on) is
   # BLOCK-FORM ONLY, so a nested inline flow map (`artifact_gates: { g2_verify:

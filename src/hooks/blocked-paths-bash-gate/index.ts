@@ -37,6 +37,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { withNestedRules, type NestedPass } from '../_lib/nested-rules.js';
 import { resolveHookRoots, listSiblingWorktreeRoots } from '../../lib/worktree-roots.js';
 import {
   parseHookPayload,
@@ -48,6 +49,8 @@ import { runBlockedScan, type Verdict } from '../bash-scanner/index.js';
 import { appendAuditRecord, InvocationStatus, Tier } from '../../audit/append.js';
 
 export interface BlockedPathsBashGateOptions {
+  /** Internal: this pass applies a nested project's rules (nested-rules.ts). */
+  nested?: NestedPass;
   reaRoot?: string;
   /**
    * `--command-cwd`: the directory the command runs in, when this gate applies
@@ -116,6 +119,10 @@ function loadBlockedPathsPermissive(reaRoot: string): string[] {
 export async function runBlockedPathsBashGate(
   options: BlockedPathsBashGateOptions = {},
 ): Promise<BlockedPathsBashGateResult> {
+  return withNestedRules(options, checkCall);
+}
+
+async function checkCall(options: BlockedPathsBashGateOptions): Promise<BlockedPathsBashGateResult> {
   let stderr = '';
   const writeStderr = (s: string): void => {
     stderr += s;
@@ -152,6 +159,7 @@ export async function runBlockedPathsBashGate(
   // 2. Roots + HALT. Policy/scan key off the LOCAL (worktree) root;
   //    audit + the kill switch key off the COMMON (repository) root.
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
+  const auditRoot = options.nested?.auditRoot ?? commonRoot;
   const halt = checkHaltRoots(reaRoot, commonRoot);
   if (halt.halted) {
     writeStderr(formatHaltBanner(halt.reason));
@@ -183,6 +191,7 @@ export async function runBlockedPathsBashGate(
     {
       reaRoot,
       ...(options.commandCwd !== undefined ? { commandCwd: options.commandCwd } : {}),
+      ...(options.nested !== undefined ? { cwd: options.nested.cwd, nested: true } : {}),
       commonRoot,
       siblingRoots: siblingRootsForScan,
       blockedPaths,
@@ -194,21 +203,24 @@ export async function runBlockedPathsBashGate(
   );
 
   // 8. Audit — best-effort, never changes verdict.
-  try {
-    await appendAuditRecord(commonRoot, {
-      tool_name: 'rea.hook.blocked-paths-bash-gate',
-      server_name: 'rea',
-      tier: Tier.Read,
-      status: verdict.verdict === 'allow' ? InvocationStatus.Allowed : InvocationStatus.Denied,
-      metadata: {
-        verdict: verdict.verdict,
-        ...(verdict.detected_form !== undefined ? { detected_form: verdict.detected_form } : {}),
-        ...(verdict.hit_pattern !== undefined ? { hit_pattern: verdict.hit_pattern } : {}),
-        command_preview: cmd.slice(0, 256),
-      },
-    });
-  } catch {
-    /* best-effort */
+  // A nested pass cannot tell that the call is allowed.
+  if (options.nested === undefined || verdict.verdict !== 'allow') {
+    try {
+      await appendAuditRecord(auditRoot, {
+        tool_name: 'rea.hook.blocked-paths-bash-gate',
+        server_name: 'rea',
+        tier: Tier.Read,
+        status: verdict.verdict === 'allow' ? InvocationStatus.Allowed : InvocationStatus.Denied,
+        metadata: {
+          verdict: verdict.verdict,
+          ...(verdict.detected_form !== undefined ? { detected_form: verdict.detected_form } : {}),
+          ...(verdict.hit_pattern !== undefined ? { hit_pattern: verdict.hit_pattern } : {}),
+          command_preview: cmd.slice(0, 256),
+        },
+      });
+    } catch {
+      /* best-effort */
+    }
   }
 
   if (verdict.verdict === 'block') {

@@ -36,6 +36,8 @@ context_protection:
 review:
   concerns_blocks: true
   codex_required: false
+  # A pin never falls back to another model: if OpenAI drops it, re-pin here.
+  codex_model: gpt-6-sol
   # 0.16.1+: pin the rea repo to the iron-gate codex defaults so any P1
   # in the canonical hooks gets caught against this repo at the SAME
   # reasoning level helix and BST run their consumer push-gates at.

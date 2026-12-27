@@ -130,6 +130,9 @@ shim_is_relevant() {
       store=$(_vg_resolve ".rea/tasks.jsonl" "$_wt"); [ -n "$store" ] && _vg_stores+=("$store")
     done < <(git -C "$REA_ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
   fi
+  for base in "${_SHIM_POLICY_ROOTS[@]:-$REA_ROOT}"; do
+    store=$(_vg_resolve ".rea/tasks.jsonl" "$base"); [ -n "$store" ] && _vg_stores+=("$store")
+  done
   for base in "$cwd" "$REA_ROOT"; do
     [ -n "$base" ] || continue
     rp=$(_vg_resolve "$fp" "$base") || continue

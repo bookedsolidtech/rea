@@ -108,6 +108,8 @@ export interface ProtectedScanContext {
    * unchanged. Absent for every ordinary call.
    */
   commandCwd?: string;
+  /** Directory a relative target belongs to. Absent: `reaRoot`. */
+  cwd?: string;
   /**
    * 0.54.0 worktree state: the COMMON (primary-checkout) root. When a
    * write target resolves OUTSIDE the local worktree root but INSIDE
@@ -448,6 +450,7 @@ function normalizeTarget(
   passwdHome?: string,
   commonRoot?: string,
   siblingRoots?: readonly string[],
+  cwd?: string,
 ): NormalizedTarget {
   // 1. Strip surrounding matching quotes (the parser already strips
   //    them for SglQuoted/DblQuoted, but a literal node can still hold
@@ -577,10 +580,16 @@ function normalizeTarget(
   // 4. Resolve `..` segments. Build absolute path then walk-and-collapse.
   let abs = normalized;
   if (!abs.startsWith('/')) {
-    abs = path.join(reaRoot, abs);
+    abs = path.join(cwd ?? reaRoot, abs);
   }
   const hadDotDot = normalized.includes('..');
-  const collapsed = collapseDotDot(abs);
+  let collapsed = collapseDotDot(abs);
+  if (cwd !== undefined && !isInsideRoot(collapsed, reaRoot)) {
+    // A link elsewhere in the repository can lead into the nested project, as
+    // node_modules/<name> does in a workspace. `reaRoot` is a real path here.
+    const real = resolveSymlinksWalkUp(collapsed);
+    if (typeof real === 'string' && isInsideRoot(real, reaRoot)) collapsed = real;
+  }
 
   // 4b. Passwd-derived `<passwdHome>/.rea` global-root gate. This runs
   //     BEFORE the isInsideRoot early-returns because the absolute
@@ -702,7 +711,9 @@ function normalizeTarget(
         ...(crossResolvedRoot !== undefined ? { resolvedRootPath: crossResolvedRoot } : {}),
       };
     }
-    if (hadDotDot) {
+    // With `cwd` set this pass only adds a nested project's rules; the outer
+    // project's pass has already refused what leaves the repository.
+    if (hadDotDot && cwd === undefined) {
       return {
         pathLc: '__rea_outside_root__',
         sentinel: 'outside_root',
@@ -1265,7 +1276,15 @@ export function scanForProtectedViolations(
     }
     if (d.path.length === 0) continue;
 
-    const norm = normalizeTarget(ctx.reaRoot, d.path, d.form, ctx.passwdHome, ctx.commonRoot, ctx.siblingRoots);
+    const norm = normalizeTarget(
+      ctx.reaRoot,
+      d.path,
+      d.form,
+      ctx.passwdHome,
+      ctx.commonRoot,
+      ctx.siblingRoots,
+      ctx.cwd,
+    );
     if (norm.sentinel === 'global_root') {
       return blockVerdict({
         reason: [

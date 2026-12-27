@@ -55,6 +55,7 @@ import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { withNestedRules, type NestedPass } from '../_lib/nested-rules.js';
 import { resolveHookRoots, listSiblingWorktreeRoots } from '../../lib/worktree-roots.js';
 import {
   parseWriteHookPayload,
@@ -82,6 +83,8 @@ import {
 import { appendAuditRecord, InvocationStatus, Tier } from '../../audit/append.js';
 
 export interface SettingsProtectionOptions {
+  /** Internal: this pass applies a nested project's rules (nested-rules.ts). */
+  nested?: NestedPass;
   reaRoot?: string;
   stdinOverride?: string | Buffer;
   stderrWrite?: (s: string) => void;
@@ -196,6 +199,10 @@ function canonicalizeExisting(abs: string): string {
 export async function runSettingsProtection(
   options: SettingsProtectionOptions = {},
 ): Promise<SettingsProtectionResult> {
+  return withNestedRules(options, checkCall);
+}
+
+async function checkCall(options: SettingsProtectionOptions): Promise<SettingsProtectionResult> {
   let stderr = '';
   const writeStderr = (s: string): void => {
     stderr += s;
@@ -235,6 +242,7 @@ export async function runSettingsProtection(
   // Policy/path checks key off the LOCAL (worktree) root; audit and the
   // kill switch key off the COMMON (repository) root.
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
+  const auditRoot = options.nested?.auditRoot ?? commonRoot;
   // Round-10 P1: sibling worktrees' governed state is in scope too;
   // zero-cost in plain repos (stat-gated on .git/worktrees).
   const siblingRoots = listSiblingWorktreeRoots(commonRoot, reaRoot);
@@ -582,7 +590,7 @@ export async function runSettingsProtection(
       const sessionId =
         options.sessionIdOverride ?? process.env['CLAUDE_SESSION_ID'] ?? 'external';
       try {
-        await appendAuditRecord(commonRoot, {
+        await appendAuditRecord(auditRoot, {
           session_id: sessionId,
           tool_name: 'hooks.patch.session',
           server_name: 'rea',

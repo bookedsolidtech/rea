@@ -47,6 +47,7 @@ import type { Buffer } from 'node:buffer';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkHaltRoots, formatHaltBanner } from '../_lib/halt-check.js';
+import { withNestedRules, type NestedPass } from '../_lib/nested-rules.js';
 import { resolveHookRoots, listSiblingWorktreeRoots } from '../../lib/worktree-roots.js';
 import {
   parseWriteHookPayload,
@@ -69,6 +70,8 @@ export const G2_SHADOW_TOOL_NAME = 'rea.gate.g2.shadow' as const;
 const SERVER_NAME = 'rea' as const;
 
 export interface VerifyGateOptions {
+  /** Internal: this pass applies a nested project's rules (nested-rules.ts). */
+  nested?: NestedPass;
   reaRoot?: string;
   stdinOverride?: string | Buffer;
   stderrWrite?: (s: string) => void;
@@ -392,7 +395,13 @@ function emitJsonBlock(reason: string): { json: string; stderr: string } {
   return { json: JSON.stringify(obj) + '\n', stderr: reason + '\n' };
 }
 
-export async function runVerifyGate(options: VerifyGateOptions = {}): Promise<VerifyGateResult> {
+export async function runVerifyGate(
+  options: VerifyGateOptions = {},
+): Promise<VerifyGateResult> {
+  return withNestedRules(options, checkCall);
+}
+
+async function checkCall(options: VerifyGateOptions): Promise<VerifyGateResult> {
   let stderr = '';
   let stdout = '';
   const writeStderr = (s: string): void => {
@@ -430,6 +439,7 @@ export async function runVerifyGate(options: VerifyGateOptions = {}): Promise<Ve
   }
 
   const { localRoot: reaRoot, commonRoot } = resolveHookRoots(payloadCwd, options.reaRoot);
+  const auditRoot = options.nested?.auditRoot ?? commonRoot;
 
   // HALT is uniform across the hook tier — the kill switch always wins.
   const halt = checkHaltRoots(reaRoot, commonRoot);
@@ -457,7 +467,7 @@ export async function runVerifyGate(options: VerifyGateOptions = {}): Promise<Ve
     metadata: Record<string, unknown>,
   ): Promise<void> => {
     try {
-      await appendAuditRecord(commonRoot, {
+      await appendAuditRecord(auditRoot, {
         tool_name: toolNameForRecord,
         server_name: SERVER_NAME,
         tier: Tier.Write,
