@@ -106,7 +106,7 @@ fi
 # OBSERVE-ONLY and must NEVER block):
 #   - review gate ENFORCE → FAIL CLOSED (exit 2 + CONFIG-ERROR).
 #   - review gate SHADOW  → WARN to stderr + ALLOW (non-blocking).
-#   - review gate OFF / unconfigured → ALLOW silently.
+#   - review gate OFF, or no policy file → ALLOW silently.
 # A pure `unknown option` at the retry stage (flag mismatch on an otherwise
 # preflight-capable CLI) ALWAYS allows regardless of mode. A GENUINE refusal
 # (exit 2, no unknown-* marker) propagates unchanged. bash-3.2 / BSD-safe. $@ is
@@ -121,13 +121,9 @@ fi
 #      when legacy says enforce (garbage/unrecognized g3 value → `enforce`).
 #   2. else review.local_review.mode PRESENT → legacy vocab `off`/`enforced`:
 #      `off` → off, ANY other value → `enforce`.
-#   3. else BOTH keys ABSENT → `off`. DELIBERATE, DOCUMENTED DIVERGENCE from
-#      resolveEffectiveReviewMode (which returns `enforce` for all-absent as its
-#      CLI-present local-first default): on THIS degraded "CLI cannot run
-#      preflight" compat path an all-unconfigured repo must FAIL OPEN, not brick
-#      every fresh clone / old-global-CLI push (round-15 P1 fresh-clone
-#      protection). Any EXPLICIT opt-in (either key present) is honored; only the
-#      fully-unconfigured case defaults to allow.
+#   3. else BOTH keys ABSENT → the CLI's own default: `off` with an artifact_gates
+#      block, whose g3_review defaults to off, and otherwise `enforce`. An old CLI
+#      must not switch off the review of a repo that has a policy.
 # REA_ROOT is the consumer repo root resolved above (`$(pwd)`); policy is
 # per-worktree, so the LOCAL policy governs. Dependency-free (awk only),
 # BSD/GNU/bash-3.2 safe, single pass. Detection recognizes each key's mode in
@@ -157,8 +153,39 @@ _rea_review_gate_mode() {
     function props(str){ while (str ~ /^[&!]/) { if (!sub(/^[^ \t]*[ \t]+/,"",str)) return ""; } return str }
     function keyname(str){ str=trim(str); sub(/^\?([ \t]+|$)/,"",str); return trim(props(str " ")) }
     function bare(str,   b){ b=substr(str,1,1); return (b==DQ || b==SQ) ? substr(str,2,length(str)-2) : str }
+    # An alias (*name) is not resolved. As a mode it counts as enforce. So does
+    # one that can supply gate k while its mode is not spelled out: as the value
+    # of k or artifact_gates, or merged (<<) into k, artifact_gates or the root.
+    # inag/agi=inside artifact_gates and its indent, sib=indent of its gates,
+    # mine=the current one is k, was=the value of such a key is still to come.
+    function mayhold(line,k,   a,i,m,w,hit,scope){
+      a=line; sub(/^[ \t]*/,"",a); if (a=="" || a ~ /^#/) return 0
+      if (d>0 && q!="") { if (!(i=index(a,q))) return 0; a=substr(a,i+1) }
+      # Unquote single words, which can be keys. Drop every other quoted text.
+      while (match(a,"[" DQ SQ "][A-Za-z0-9_-]+[" DQ SQ "]")) a=substr(a,1,RSTART-1) substr(a,RSTART+1,RLENGTH-2) substr(a,RSTART+RLENGTH)
+      gsub(DQ "[^" DQ "]*" DQ,"",a); gsub(SQ "[^" SQ "]*" SQ,"",a)
+      if (match(a,"(^|[:,{[][ \t]*)[" DQ SQ "]")) a=substr(a,1,RSTART+RLENGTH-2)
+      sub(/[ \t]#.*$/,"",a); sub(/[ \t]+$/,"",a); i=ind(line)-top
+      while (sub(/:[ \t]+[&!][^ \t]*[ \t]+/,": ",a)) i=i  # anchors and tags
+      w="(^|[^A-Za-z0-9_-])"; m="[ \t]*:[ \t]*[[]?[ \t]*[*][A-Za-z0-9_]"
+      hit=(was && a ~ /^[*][A-Za-z0-9_]/)
+      if (inag && i<=agi && a !~ /^[]}]/) inag=0
+      if (a ~ (w "(artifact_gates|" k ")" m)) hit=1
+      if (a ~ (w "(artifact_gates|" k ")[ \t]*:[ \t]*[{][^{}]*<<" m) || a ~ ("^[{][^{}]*<<" m)) hit=1
+      if (a ~ (w "artifact_gates[ \t]*:")) { inag=1; agi=i; sib=-1; mine=0 }
+      else if (inag && (sib<0 || i<=sib)) { sib=i; mine=(a ~ ("^" k "[ \t]*:")); if (agi==0) ag=1 }
+      scope=(i==0 || (d==1 && name[0]=="") || (inag && (i<=sib || mine)))
+      gsub(/[{][^{}]*[}]/,"",a)
+      if (scope && a ~ (w "<<" m)) hit=1
+      was=(a ~ (w "(artifact_gates|" k ")[ \t]*:$") || (scope && a ~ (w "<<[ \t]*:$")))
+      return hit
+    }
+    # The quote that str opens and does not close, else "". ends: does str close it?
+    function opens(str,   c){ c=substr(str,1,1); return ((c==DQ || c==SQ) && !ends(substr(str,2),c)) ? c : "" }
+    function ends(str,c){ if (c==DQ) gsub(/\\./,"",str); else gsub(SQ SQ,"",str); return index(str,c)>0 }
     function classify(v){
-      v=props(trim(v)); gsub(/[^A-Za-z]/,"",v)
+      v=props(trim(v)); if (v ~ /^[*]/) return "enforce"
+      gsub(/[^A-Za-z]/,"",v)
       if (v ~ /^enforce/) return "enforce"
       if (v ~ /^shadow/) return "shadow"
       if (v ~ /^off/) return "off"
@@ -182,6 +209,7 @@ _rea_review_gate_mode() {
         else if (c=="#" && (i==1 || substr(str,i-1,1) ~ /[ \t]/)) break
         else if (c=="{" || c=="[") {
           d++; sq[d]=(c=="["); tok=""
+          if (c=="{" && d==2 && name[0]=="" && name[1]=="artifact_gates") ag=1
           own[d]=(st!=1 ? "" : sq[d] ? own[d-1] : name[d-1])
           name[d]=(st==1 && sq[d] ? name[d-1] : ""); sn[d]=name[d]; st=(sq[d] ? 1 : 0)
         }
@@ -193,10 +221,13 @@ _rea_review_gate_mode() {
       tok=tok " "
     }
     function open(key0,str){ d=0; own[0]=blk; name[0]=key0; st=1; tok=""; q=""; scan(str) }
-    BEGIN { DQ=sprintf("%c",34); SQ=sprintf("%c",39); BS=sprintf("%c",92); d=0; q=""; blk=""; pend=""; mp=""; text=-1; seen=0; g3p=0; g3v=""; lgp=0; lgv="" }
+    BEGIN { DQ=sprintf("%c",34); SQ=sprintf("%c",39); BS=sprintf("%c",92); d=0; q=""; blk=""; pend=""; mp=""; text=-1; top=-1; oq=""; seen=0; g3p=0; g3v=""; lgp=0; lgv="" }
     {
       sub(/\r$/,"")
       gsub(/!<[^>]*>/,"!t")
+      if (oq!="") { if (ends($0,oq)) oq=""; next }  # inside a quoted scalar
+      if (top<0 && $0 !~ /^[ \t]*(#|$)/ && $0 !~ /^(---|%)/) top=ind($0)  # indent of the root map
+      if ((text<0 || ind($0)<=text) && mayhold($0,"g3_review")) al=1
       s=$0; sub(/^[ \t]*/,"",s)
       if (d>0) { if (substr(s,1,1)!="#" && named(s)) seen=1; scan($0); next }
       if (s=="" || substr(s,1,1)=="#") next
@@ -220,12 +251,13 @@ _rea_review_gate_mode() {
         p=index(s,":")
         if (p) { k=trim(substr(s,1,p-1)); r=substr(s,p+1); has=1 }
       }
-      if (!has) { if (mp!="") found(mp, classify(s)); mp=""; next }
+      if (!has) { oq=opens(s); if (mp!="") found(mp, classify(s)); mp=""; next }
       if (k=="") k=pend
       pend=""; mp=""
       r=props(trim(r)); c=substr(r,1,1)
+      if (c=="{" && k=="artifact_gates" && i==top) ag=1
       if (c=="{" || c=="[") { if (named(s) || wanted(k) || blk!="") seen=1; open(k,r); next }
-      sub(/^#.*/,"",r); sub(/[ \t]#.*$/,"",r)
+      oq=opens(r); sub(/^#.*/,"",r); sub(/[ \t]#.*$/,"",r)
       if (r ~ /^[|>][-+0-9]*[ \t]*$/) text=i
       if (r=="") pend=k
       if (blk!="") {
@@ -240,8 +272,7 @@ _rea_review_gate_mode() {
     END {
       if (d>0 && seen) print "enforce"
       else if (g3p) print (g3v=="" ? "enforce" : g3v)
-      else if (lgp) print (lgv=="off" ? "off" : "enforce")
-      else print "off"
+      else print ((lgv=="off" || (!lgp && ag && d==0)) && !al ? "off" : "enforce")
     }
   ' "$_rea_pol" 2>/dev/null) || { printf 'enforce'; return 0; }
   case "$_rea_m" in
@@ -265,7 +296,7 @@ _rea_preflight() {
                 printf 'rea: CONFIG-ERROR — pre-push blocked (fail-closed).\n' >&2
                 printf '  The resolved rea CLI has no `preflight` command, but this repo has an\n' >&2
                 printf '  ENFORCE review gate (review.local_review.mode or artifact_gates.g3_review.mode\n' >&2
-                printf '  = enforce). Refusing to push without a coverage check. Fix one:\n' >&2
+                printf '  = enforce, the default). Refusing to push without a coverage check. Fix one:\n' >&2
                 printf '    - upgrade rea (e.g. `npm i -g @bookedsolid/rea`), or\n' >&2
                 printf '    - set the gate mode to `off` in .rea/policy.yaml, or\n' >&2
                 printf '    - bypass this one push with REA_SKIP_LOCAL_REVIEW="<reason>".\n' >&2

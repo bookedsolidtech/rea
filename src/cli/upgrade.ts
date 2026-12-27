@@ -396,7 +396,12 @@ async function classifyFiles(
     }
     const baseline: ManifestEntry = {
       path: canonical.destRelPath,
-      sha256: baselineSha({ localSha, canonicalSha, prior: entry }),
+      sha256: baselineSha({
+        localSha,
+        canonicalSha,
+        prior: entry,
+        earlierSha: canonical.earlierAbsPath && (await sha256OfFile(canonical.earlierAbsPath)),
+      }),
       source: canonical.source,
     };
     // Local bytes equal to canonical need no write, whatever the manifest

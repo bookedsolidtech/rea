@@ -186,7 +186,8 @@ _bootstrap_allowlist_policy_enabled() {
           if (m) {
             i = k;
             baseIndent = (m[1] || "").length;
-            inlineFlow = (m[2] || "").trim();
+            // A YAML comment starts at the value or after whitespace.
+            inlineFlow = (m[2] || "").replace(/(^|\s)#.*$/, "").trim();
             break;
           }
         }
@@ -1077,6 +1078,15 @@ _bootstrap_shim_pm_route() {
   # worktree or nested-project session CLAUDE_PROJECT_DIR names another root.
   local active_root
   active_root=$(cd "$rea_root" 2>/dev/null && pwd -P) || return 1
+
+  # The package manager works on the nearest package.json. Below another one,
+  # or outside this root, the install would not restore this root's rea.
+  local pkg_dir
+  pkg_dir=$(cd "${_payload_cwd:-$active_root}" 2>/dev/null && pwd -P) || return 1
+  while [ "$pkg_dir" != "$active_root" ]; do
+    [ "$pkg_dir" != / ] && [ ! -e "$pkg_dir/package.json" ] || return 1
+    pkg_dir=$(dirname "$pkg_dir")
+  done
 
   # An opt-out in the session's own project holds here too: a nested project
   # cannot turn the allowlist back on. So does an opt-out in any project around

@@ -224,6 +224,86 @@ const MATRIX: Array<[label: string, policy: string, expected: string]> = [
     'enforce',
   ],
   ['anchor holding a colon', 'artifact_gates: { &a:b K: { &c:d mode: enforce } }', 'enforce'],
+  ['aliased mode', 'x: &m enforce\nartifact_gates:\n  K:\n    mode: *m', 'enforce'],
+  ['aliased mode on one line', 'x: &m enforce\nartifact_gates: { K: { mode: *m } }', 'enforce'],
+  [
+    'aliased mode on the next line',
+    'x: &m enforce\nartifact_gates:\n  K:\n    mode:\n      *m',
+    'enforce',
+  ],
+  ['aliased gate', 'x: &g { mode: enforce }\nartifact_gates:\n  K: *g', 'enforce'],
+  ['aliased gate on one line', 'x: &g { mode: enforce }\nartifact_gates: { K: *g }', 'enforce'],
+  ['merged gate', 'x: &g { mode: enforce }\nartifact_gates:\n  K:\n    <<: *g', 'enforce'],
+  ['aliased parent', 'x: &a { K: { mode: enforce } }\nartifact_gates: *a', 'enforce'],
+  ['explicit off next to an alias', 'y: *z\nartifact_gates:\n  K:\n    mode: off', 'off'],
+  [
+    'quoted globs and comments are no aliases',
+    'p:\n  - "*.pem"\n  - \'*env\'\n  - src/*.ts # see *x',
+    'off',
+  ],
+  [
+    'aliased gate on the next line',
+    'x: &g { mode: enforce }\nartifact_gates:\n  K:\n    *g',
+    'enforce',
+  ],
+  ['quoted aliased gate', 'x: &g { mode: enforce }\nartifact_gates: { "K": *g }', 'enforce'],
+  [
+    'merged gate on one line',
+    'x: &g { mode: enforce }\nartifact_gates: { K: { <<: *g } }',
+    'enforce',
+  ],
+  ['merged list', 'x: &g { mode: enforce }\nartifact_gates:\n  K:\n    <<: [*g]', 'enforce'],
+  ['merge into all gates', 'x: &a { K: { mode: enforce } }\nartifact_gates:\n  <<: *a', 'enforce'],
+  [
+    'merge into all gates on one line',
+    'x: &a { K: { mode: enforce } }\nartifact_gates: { S: { mode: off }, <<: *a }',
+    'enforce',
+  ],
+  ['merged root', 'x: &a { artifact_gates: { K: { mode: enforce } } }\n<<: *a', 'enforce'],
+  ['aliased sibling', 'artifact_gates:\n  x_gate: &g { mode: off }\n  S: *g', 'off'],
+  ['aliased sibling on one line', 'x: &g { mode: enforce }\nartifact_gates: { S: *g }', 'off'],
+  ['merge into a sibling', 'x: &g { mode: enforce }\nartifact_gates:\n  S:\n    <<: *g', 'off'],
+  [
+    'merge into a sibling on one line',
+    'x: &g { mode: enforce }\nartifact_gates: { S: { <<: *g } }',
+    'off',
+  ],
+  ['merge after the gates', 'artifact_gates:\n  S:\n    mode: off\nz:\n  <<: *g', 'off'],
+  ['alias text in quotes', 'x: "K: *m"\ny: \'artifact_gates: *m\'\nz: "<<: *m"', 'off'],
+  ['alias text in a block scalar', 'x: |\n  K: *m\n\n  <<: *m\ny: 1', 'off'],
+  [
+    'quoted hash before an aliased gate',
+    'x: &g { mode: enforce }\nartifact_gates: { y: "a #b", K: *g }',
+    'enforce',
+  ],
+  [
+    'merge into an anchored gate',
+    'x: &g { mode: enforce }\nartifact_gates: &a { K: &b { <<: *g } }',
+    'enforce',
+  ],
+  [
+    'merged root in an indented file',
+    '  x: &a { artifact_gates: { K: { mode: enforce } } }\n  <<: *a',
+    'enforce',
+  ],
+  [
+    'merged root in a multi-line map',
+    '{\n  x: &a { artifact_gates: { K: { mode: enforce } } },\n  <<: *a\n}',
+    'enforce',
+  ],
+  ['nested merge in an indented file', '  x: &a { b: 1 }\n  y:\n    <<: *a', 'off'],
+  [
+    'alias text in quotes over several lines',
+    'x: "artifact_gates:\n  { K: *m }"\ny:\n  \'a\n  K: *m\'',
+    'off',
+  ],
+  ['alias text in flow quotes over several lines', '{ x: "artifact_gates:\n  { K: *m }" }', 'off'],
+  [
+    'gate after quotes over several lines',
+    'x: "a\n  b"\nartifact_gates:\n  K:\n    mode: enforce',
+    'enforce',
+  ],
+  ['unrelated alias', 'x: &p [a]\ny: *p\nz:\n  - *p', 'off'],
   ['anchor named like the gate', 'artifact_gates: { &K S: { mode: enforce } }', 'off'],
   [
     'anchored sibling enforce',
@@ -362,7 +442,11 @@ const COPIES: Array<
 describe.each(COPIES)('gate-mode parser: %s', (_label, source, fn, key, sibling) => {
   it.each(MATRIX)('%s', (_case, policy, expected) => {
     const body = extractFunction(source(), fn);
-    expect(runMode(body, fn, fill(policy, key, sibling), key)).toBe(expected);
+    // Without a mode of its own, the review gate falls back to local_review.
+    // Set that to off, so `off` here means: nothing was read as this gate's mode.
+    const fallback =
+      fn === '_rea_review_gate_mode' ? 'review:\n  local_review:\n    mode: off\n' : '';
+    expect(runMode(body, fn, fallback + fill(policy, key, sibling), key)).toBe(expected);
   });
 
   it.skipIf(process.getuid?.() === 0)('a policy that cannot be read counts as enforce', () => {
@@ -374,6 +458,82 @@ describe.each(COPIES)('gate-mode parser: %s', (_label, source, fn, key, sibling)
     } finally {
       fs.chmodSync(policy, 0o600);
     }
+  });
+});
+
+describe.each([
+  ['fallback', fallbackHookContent],
+  ['husky', huskyHookContent],
+  ['local-first', (): string => read('templates/pre-push.local-first.sh')],
+])('gate-mode parser: %s review gate without any mode', (_label, source) => {
+  it.each([
+    ['no review key', 'version: "1"\n'],
+    ['empty policy', ''],
+    ['local_review without a mode', 'review:\n  local_review:\n    max_age_seconds: 60\n'],
+    ['mode only in a sibling', 'review: { other: { mode: off } }\n'],
+    [
+      'artifact_gates only in a comment or nested',
+      '# artifact_gates:\n#   g1_spec:\nx:\n  artifact_gates:\n    g1_spec: {}\n',
+    ],
+    ['artifact_gates nested in an indented file', '  x:\n    artifact_gates:\n      g1_spec: {}\n'],
+    [
+      'artifact_gates nested in a JSON file',
+      '{\n  "x": {\n    "artifact_gates": { "g1_spec": {} }\n  }\n}\n',
+    ],
+    ['empty artifact_gates', 'artifact_gates:\nversion: "1"\n'],
+  ])('%s counts as enforce, like the CLI', (_case, policy) => {
+    const body = extractFunction(source(), '_rea_review_gate_mode');
+    expect(runMode(body, '_rea_review_gate_mode', policy)).toBe('enforce');
+  });
+
+  it.each([
+    ['another gate', 'artifact_gates:\n  g1_spec:\n    mode: enforce\n'],
+    ['another gate on one line', 'artifact_gates: { g2_verify: { mode: enforce } }\n'],
+    ['an anchor', 'artifact_gates: &g { g1_spec: { mode: enforce } }\n'],
+    ['a tag and an anchor', 'artifact_gates: !!map &g { g1_spec: { mode: enforce } }\n'],
+    ['an anchored block', 'artifact_gates: &g\n  g1_spec: &h\n    mode: enforce\n'],
+    [
+      'an indented file',
+      '# c\n  version: "1"\n  artifact_gates:\n    g1_spec:\n      mode: enforce\n',
+    ],
+    ['an indented file on one line', '  artifact_gates: { g1_spec: { mode: enforce } }\n'],
+    ['a document marker', '---\nartifact_gates:\n  g1_spec: {}\n'],
+    [
+      'a JSON file',
+      '{\n  "version": "1",\n  "artifact_gates": {\n    "g1_spec": { "mode": "enforce" }\n  }\n}\n',
+    ],
+    ['a one-line root map', '{ version: "1", artifact_gates: { g1_spec: { mode: enforce } } }\n'],
+    ['g3_review without a mode', 'artifact_gates:\n  g3_review: {}\n'],
+  ])('artifact_gates with %s counts as off, like the CLI', (_case, policy) => {
+    const body = extractFunction(source(), '_rea_review_gate_mode');
+    expect(runMode(body, '_rea_review_gate_mode', policy)).toBe('off');
+  });
+});
+
+describe.each([
+  ['fallback', fallbackHookContent],
+  ['husky', huskyHookContent],
+  ['local-first', (): string => read('templates/pre-push.local-first.sh')],
+])('gate-mode parser: %s legacy off next to an alias', (_label, source) => {
+  const OFF = 'review:\n  local_review:\n    mode: off\n';
+  it.each([
+    ['alias elsewhere in review', `x: &p [a]\n${OFF}  exclude_paths: *p\n`, 'off'],
+    [
+      'alias after artifact_gates',
+      `artifact_gates:\n  g1_spec:\n    mode: off\nx: *p\n${OFF}`,
+      'off',
+    ],
+    ['aliased artifact_gates', `${OFF}artifact_gates: *g\n`, 'enforce'],
+    [
+      'aliased sibling gate',
+      `artifact_gates:\n  g1_spec: &g { mode: off }\n  g2_verify: *g\n${OFF}`,
+      'off',
+    ],
+    ['aliased g3_review', `artifact_gates:\n  g3_review: *g\n${OFF}`, 'enforce'],
+    ['merged policy', `<<: *base\n${OFF}`, 'enforce'],
+  ])('%s', (_case, policy, expected) => {
+    const body = extractFunction(source(), '_rea_review_gate_mode');
+    expect(runMode(body, '_rea_review_gate_mode', policy)).toBe(expected);
   });
 });
 
