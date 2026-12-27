@@ -111,11 +111,12 @@ interface ShimResult {
 function spawnShim(
   shim: 'blocked-paths-bash-gate' | 'protected-paths-bash-gate',
   cmd: string,
+  cwd: string = tmpDir,
 ): Promise<ShimResult> {
   return new Promise((resolve) => {
     const shimPath = path.join(shimsDir, `${shim}.sh`);
     const child = spawn('bash', [shimPath], {
-      cwd: tmpDir,
+      cwd,
       env: {
         PATH: process.env.PATH ?? '',
         HOME: process.env.HOME ?? tmpDir,
@@ -127,6 +128,7 @@ function spawnShim(
     const payload = JSON.stringify({
       tool_name: 'Bash',
       tool_input: { command: cmd },
+      cwd,
     });
     child.stdin.write(payload);
     child.stdin.end();
@@ -368,6 +370,28 @@ describe('shim PM-routing P1-2 — auditable bootstrap allow', () => {
     await writePolicy(POLICY_WITH_PACKAGE_JSON_BLOCKED);
 
     const r = await spawnShim('blocked-paths-bash-gate', 'npm ci');
+    expect(r.exitCode).toBe(0);
+    expect(await hasBootstrapAllowEntry()).toBe(true);
+  });
+
+  it('an install below another package.json gets no exception: it would not restore rea', async () => {
+    await writePolicy(POLICY_WITH_PACKAGE_JSON_BLOCKED);
+    await writePkgJson({ name: 'root', devDependencies: { '@bookedsolid/rea': '^0.49.0' } });
+    const nested = path.join(tmpDir, 'apps', 'site');
+    await fs.mkdir(path.join(nested, 'src'), { recursive: true });
+    await fs.writeFile(path.join(nested, 'package.json'), '{"name":"site"}\n');
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-bsa-outside-'));
+    try {
+      for (const cwd of [nested, path.join(nested, 'src'), outside]) {
+        await spawnShim('blocked-paths-bash-gate', 'npm ci', cwd);
+      }
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+    expect(await hasBootstrapAllowEntry()).toBe(false);
+
+    // A folder without its own package.json still belongs to the root package.
+    const r = await spawnShim('blocked-paths-bash-gate', 'npm ci', path.join(tmpDir, 'apps'));
     expect(r.exitCode).toBe(0);
     expect(await hasBootstrapAllowEntry()).toBe(true);
   });

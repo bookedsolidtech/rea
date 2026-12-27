@@ -25,6 +25,8 @@ export interface CanonicalFile {
   source: SourceKind;
   /** Desired mode at install; hooks get 0o755, everything else 0o644. */
   mode: number;
+  /** An older version of this file that rea shipped before, still in the package. */
+  earlierAbsPath?: string;
 }
 
 interface DirMapping {
@@ -122,16 +124,25 @@ export async function enumerateCanonicalFiles(
     },
     { srcDir: path.join(pkgRoot, '.husky'), dstPrefix: '.husky', source: 'husky', mode: 0o755 },
   ];
+  // The pre-push and pre-commit bodies are generated (huskyHookContent,
+  // preCommitHookContent). rea's own `.husky/` holds older copies, so the
+  // generated ones are shipped.
+  // Walked like every other source, so a symlink here is refused too.
+  const generatedDir = path.join(pkgRoot, 'templates', 'husky');
+  const generatedHooks = new Set(await walkFiles(generatedDir));
   const out: CanonicalFile[] = [];
   for (const m of mappings) {
     const files = await walkFiles(m.srcDir);
-    for (const abs of files) {
-      const rel = path.relative(m.srcDir, abs);
+    for (const file of files) {
+      const rel = path.relative(m.srcDir, file);
+      const generated = path.join(generatedDir, rel);
+      const abs = m.source === 'husky' && generatedHooks.has(generated) ? generated : file;
       out.push({
         sourceAbsPath: abs,
         destRelPath: toPosix(path.join(m.dstPrefix, rel)),
         source: m.source,
         mode: m.mode,
+        ...(abs !== file ? { earlierAbsPath: file } : {}),
       });
     }
   }

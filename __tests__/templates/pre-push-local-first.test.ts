@@ -72,8 +72,7 @@ describe('templates/pre-push.local-first.sh — round-27 F5', () => {
     );
     expect(body).toMatch(/k=="mode"\) found\(blk, classify\(r\)\)/);
     expect(body).toMatch(/if \(g3p\) print \(g3v=="" \? "enforce" : g3v\)/);
-    expect(body).toMatch(/else if \(lgp\) print \(lgv=="off" \? "off" : "enforce"\)/);
-    expect(body).toMatch(/else print "off"/);
+    expect(body).toMatch(/else print \(\(lgv=="off" \|\| \(!lgp && ag && d==0\)\) && !al \? "off" : "enforce"\)/);
     // Tri-state: unknown-command routed through the mode switch; enforce → rc 2
     // + CONFIG-ERROR; shadow → WARN + rc 0; unknown-option always allows.
     expect(body).toMatch(/\*"unknown command"\*\)/);
@@ -176,10 +175,10 @@ describe('templates/pre-push.local-first.sh — round-27 F5', () => {
     expect(r.code).toBe(2);
   });
 
-  it('round-55: both keys absent → OFF → ALLOW (documented divergence)', async () => {
+  it('a policy without a review mode → ENFORCE, like the CLI → exit 2', async () => {
     const r = await runTemplateWithPolicy('version: "0.54.0"\nprofile: bst-internal\n');
-    expect(r.code).toBe(0);
-    expect(r.stderr).not.toContain('WARN');
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('CONFIG-ERROR');
   });
 
   it('discovers node_modules/.bin/rea from a synthetic project root', () => {

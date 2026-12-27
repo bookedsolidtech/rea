@@ -45,6 +45,7 @@ import {
   referencesReviewGate,
   resolveHusky9StubTarget,
 } from './pre-push.js';
+import { enumerateCanonicalFiles } from './canonical.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -201,8 +202,7 @@ describe('BODY_TEMPLATE — path-with-spaces portability (Fix A / 0.12.0)', () =
     // Behaviour is covered in __tests__/hooks/_lib/gate-mode-awk.test.ts.
     expect(body).toContain('if (k=="g3_review") { g3p=1; g3v=m } else { lgp=1; lgv=m }');
     expect(body).toMatch(/if \(g3p\) print \(g3v=="" \? "enforce" : g3v\)/);
-    expect(body).toMatch(/else if \(lgp\) print \(lgv=="off" \? "off" : "enforce"\)/);
-    expect(body).toMatch(/else print "off"/);
+    expect(body).toMatch(/else print \(\(lgv=="off" \|\| \(!lgp && ag && d==0\)\) && !al \? "off" : "enforce"\)/);
     // Tri-state: enforce → CONFIG-ERROR + rc 2; shadow → WARN + rc 0; off → rc 0.
     expect(body).toMatch(/case "\$\(_rea_review_gate_mode\)" in/);
     expect(body).toMatch(/enforce\)/);
@@ -218,6 +218,31 @@ describe('BODY_TEMPLATE — path-with-spaces portability (Fix A / 0.12.0)', () =
     const innerOpt = body.lastIndexOf('*"unknown option"*)');
     expect(innerCmd).toBeGreaterThan(-1);
     expect(innerOpt).toBeGreaterThan(innerCmd);
+  });
+
+  it('init and upgrade install the generated body as .husky/pre-push', async () => {
+    const entries = (await enumerateCanonicalFiles()).filter(
+      (f) => f.destRelPath === '.husky/pre-push',
+    );
+    expect(entries).toHaveLength(1);
+    expect(await fs.readFile(entries[0]!.sourceAbsPath, 'utf8')).toBe(huskyHookContent());
+  });
+
+  it('a symlinked generated pre-push in the package is refused', async () => {
+    const pkg = await fs.mkdtemp(path.join(os.tmpdir(), 'rea-canonical-link-'));
+    try {
+      await fs.mkdir(path.join(pkg, '.husky'));
+      await fs.mkdir(path.join(pkg, 'templates', 'husky'), { recursive: true });
+      await fs.writeFile(path.join(pkg, '.husky', 'pre-push'), '#!/bin/sh\n');
+      await fs.writeFile(path.join(pkg, 'elsewhere'), '#!/bin/sh\n');
+      await fs.symlink(
+        path.join(pkg, 'elsewhere'),
+        path.join(pkg, 'templates', 'husky', 'pre-push'),
+      );
+      await expect(enumerateCanonicalFiles(pkg)).rejects.toThrow(/symlink/);
+    } finally {
+      await fs.rm(pkg, { recursive: true, force: true });
+    }
   });
 
   it('husky body carries the identical round-54 tri-state split', () => {
@@ -1205,13 +1230,13 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
     expect(r.stderr).not.toContain('WARN');
   });
 
-  it('round-55: BOTH keys absent → OFF → ALLOW (documented divergence, fresh-clone protection)', async () => {
+  it('a policy without a review mode → ENFORCE, like the CLI → FAIL CLOSED (exit 2)', async () => {
     const r = await runPrePushWithStubPolicy(
       TOO_OLD_NO_PREFLIGHT,
       'version: "0.54.0"\nprofile: bst-internal\n',
     );
-    expect(r.code).toBe(0);
-    expect(r.stderr).not.toContain('WARN');
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('CONFIG-ERROR');
   });
 
   it('round-55: nested-inline g3 off + legacy enforced → OFF → ALLOW (exit 0)', async () => {
@@ -1289,12 +1314,12 @@ describe('extension-hook chaining (Fix H / 0.13.0) — `.husky/pre-push.d/*`', (
     expect(r.code).toBe(0);
   });
 
-  it('P1: no-preflight CLI + unrelated sibling `mode: enforce` does NOT trip the gate → FAIL OPEN (exit 0)', async () => {
+  it('P1: no-preflight CLI + unrelated sibling `mode: enforce` does NOT override `off` → FAIL OPEN (exit 0)', async () => {
     // Indentation-tracked block detection: a `mode: enforce` under a NON-target
     // sibling key must not be read as an active local_review/g3_review gate.
     const r = await runPrePushWithStubPolicy(
       TOO_OLD_NO_PREFLIGHT,
-      'review:\n  local_review:\n    enabled: false\n  other_thing:\n    mode: enforce\n',
+      'review:\n  local_review:\n    mode: off\n  other_thing:\n    mode: enforce\n',
     );
     expect(r.code).toBe(0);
   });

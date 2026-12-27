@@ -802,15 +802,46 @@ _shim_gate_mode() {
     function props(str){ while (str ~ /^[&!]/) { if (!sub(/^[^ \t]*[ \t]+/,"",str)) return ""; } return str }
     function keyname(str){ str=trim(str); sub(/^\?([ \t]+|$)/,"",str); return trim(props(str " ")) }
     function bare(str,   b){ b=substr(str,1,1); return (b==DQ || b==SQ) ? substr(str,2,length(str)-2) : str }
+    # An alias (*name) is not resolved. As a mode it counts as enforce. So does
+    # one that can supply gate k while its mode is not spelled out: as the value
+    # of k or artifact_gates, or merged (<<) into k, artifact_gates or the root.
+    # inag/agi=inside artifact_gates and its indent, sib=indent of its gates,
+    # mine=the current one is k, was=the value of such a key is still to come.
+    function mayhold(line,k,   a,i,m,w,hit,scope){
+      a=line; sub(/^[ \t]*/,"",a); if (a=="" || a ~ /^#/) return 0
+      if (d>0 && q!="") { if (!(i=index(a,q))) return 0; a=substr(a,i+1) }
+      # Unquote single words, which can be keys. Drop every other quoted text.
+      while (match(a,"[" DQ SQ "][A-Za-z0-9_-]+[" DQ SQ "]")) a=substr(a,1,RSTART-1) substr(a,RSTART+1,RLENGTH-2) substr(a,RSTART+RLENGTH)
+      gsub(DQ "[^" DQ "]*" DQ,"",a); gsub(SQ "[^" SQ "]*" SQ,"",a)
+      if (match(a,"(^|[:,{[][ \t]*)[" DQ SQ "]")) a=substr(a,1,RSTART+RLENGTH-2)
+      sub(/[ \t]#.*$/,"",a); sub(/[ \t]+$/,"",a); i=ind(line)-top
+      while (sub(/:[ \t]+[&!][^ \t]*[ \t]+/,": ",a)) i=i  # anchors and tags
+      w="(^|[^A-Za-z0-9_-])"; m="[ \t]*:[ \t]*[[]?[ \t]*[*][A-Za-z0-9_]"
+      hit=(was && a ~ /^[*][A-Za-z0-9_]/)
+      if (inag && i<=agi && a !~ /^[]}]/) inag=0
+      if (a ~ (w "(artifact_gates|" k ")" m)) hit=1
+      if (a ~ (w "(artifact_gates|" k ")[ \t]*:[ \t]*[{][^{}]*<<" m) || a ~ ("^[{][^{}]*<<" m)) hit=1
+      if (a ~ (w "artifact_gates[ \t]*:")) { inag=1; agi=i; sib=-1; mine=0 }
+      else if (inag && (sib<0 || i<=sib)) { sib=i; mine=(a ~ ("^" k "[ \t]*:")) }
+      scope=(i==0 || (d==1 && name[0]=="") || (inag && (i<=sib || mine)))
+      gsub(/[{][^{}]*[}]/,"",a)
+      if (scope && a ~ (w "<<" m)) hit=1
+      was=(a ~ (w "(artifact_gates|" k ")[ \t]*:$") || (scope && a ~ (w "<<[ \t]*:$")))
+      return hit
+    }
+    # The quote that str opens and does not close, else "". ends: does str close it?
+    function opens(str,   c){ c=substr(str,1,1); return ((c==DQ || c==SQ) && !ends(substr(str,2),c)) ? c : "" }
+    function ends(str,c){ if (c==DQ) gsub(/\\./,"",str); else gsub(SQ SQ,"",str); return index(str,c)>0 }
     function classify(v){
-      v=props(trim(v)); gsub(/[^A-Za-z]/,"",v)
+      v=props(trim(v)); if (v ~ /^[*]/) return "enforce"
+      gsub(/[^A-Za-z]/,"",v)
       if (v ~ /^enforce/) return "enforce"
       if (v ~ /^shadow/) return "shadow"
       return ""
     }
     function wanted(k){ return k==key }
     function named(str){ return index(str,key)>0 }
-    function found(k,m){ if (m=="enforce") best=2; else if (m=="shadow" && best<1) best=1 }
+    function found(k,m){ got=1; if (m=="enforce") best=2; else if (m=="shadow" && best<1) best=1 }
     function endval(){ if (st==1 && name[d]=="mode" && wanted(own[d])) found(own[d], classify(tok)); tok="" }
     function scan(str,   i,n,c){
       n=length(str)
@@ -837,10 +868,13 @@ _shim_gate_mode() {
       tok=tok " "
     }
     function open(key0,str){ d=0; own[0]=blk; name[0]=key0; st=1; tok=""; q=""; scan(str) }
-    BEGIN { DQ=sprintf("%c",34); SQ=sprintf("%c",39); BS=sprintf("%c",92); d=0; q=""; blk=""; pend=""; mp=""; text=-1; best=0; seen=0 }
+    BEGIN { DQ=sprintf("%c",34); SQ=sprintf("%c",39); BS=sprintf("%c",92); d=0; q=""; blk=""; pend=""; mp=""; text=-1; top=-1; oq=""; best=0; seen=0 }
     {
       sub(/\r$/,"")
       gsub(/!<[^>]*>/,"!t")
+      if (oq!="") { if (ends($0,oq)) oq=""; next }  # inside a quoted scalar
+      if (top<0 && $0 !~ /^[ \t]*(#|$)/ && $0 !~ /^(---|%)/) top=ind($0)  # indent of the root map
+      if ((text<0 || ind($0)<=text) && mayhold($0,key)) al=1
       s=$0; sub(/^[ \t]*/,"",s)
       if (d>0) { if (substr(s,1,1)!="#" && named(s)) seen=1; scan($0); next }
       if (s=="" || substr(s,1,1)=="#") next
@@ -864,12 +898,12 @@ _shim_gate_mode() {
         p=index(s,":")
         if (p) { k=trim(substr(s,1,p-1)); r=substr(s,p+1); has=1 }
       }
-      if (!has) { if (mp!="") found(mp, classify(s)); mp=""; next }
+      if (!has) { oq=opens(s); if (mp!="") found(mp, classify(s)); mp=""; next }
       if (k=="") k=pend
       pend=""; mp=""
       r=props(trim(r)); c=substr(r,1,1)
       if (c=="{" || c=="[") { if (named(s) || wanted(k) || blk!="") seen=1; open(k,r); next }
-      sub(/^#.*/,"",r); sub(/[ \t]#.*$/,"",r)
+      oq=opens(r); sub(/^#.*/,"",r); sub(/[ \t]#.*$/,"",r)
       if (r ~ /^[|>][-+0-9]*[ \t]*$/) text=i
       if (r=="") pend=k
       if (blk!="") {
@@ -881,7 +915,7 @@ _shim_gate_mode() {
     }
     # An unterminated flow map is an unparseable policy: if it names this gate,
     # bias fail-closed.
-    END { if (best==2 || (d>0 && seen)) print "enforce"; else if (best==1) print "shadow" }
+    END { if (best==2 || (d>0 && seen) || (al && !got)) print "enforce"; else if (best==1) print "shadow" }
   ' "$_pol" 2>/dev/null) || { printf 'enforce'; return 0; }
   case "$_m" in
     enforce) printf 'enforce' ;;

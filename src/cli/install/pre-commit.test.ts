@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enumerateCanonicalFiles } from './canonical.js';
 import {
   preCommitHookContent,
   isReaManagedPreCommit,
@@ -52,11 +53,10 @@ describe('pre-commit installer — content + markers', () => {
   });
 
   it('the packaged .husky/pre-commit is the generated content', async () => {
-    const packaged = await fs.readFile(
-      path.resolve(__dirname, '..', '..', '..', '.husky', 'pre-commit'),
-      'utf8',
+    const entry = (await enumerateCanonicalFiles()).find(
+      (f) => f.destRelPath === '.husky/pre-commit',
     );
-    expect(packaged).toBe(preCommitHookContent());
+    expect(await fs.readFile(entry!.sourceAbsPath, 'utf8')).toBe(preCommitHookContent());
   });
 
   it('rejects a hook with the header marker but a stubbed-out body', () => {

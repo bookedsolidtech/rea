@@ -192,8 +192,23 @@ shim_cli_missing_relevant() {
     #             guard must not silently vanish there. Only the PROVABLY
     #             non-Bash case (above) becomes a skip; "can't tell" stays
     #             fail-closed.
-    local lower=""
-    lower=$(printf '%s' "$INPUT" | tr '[:upper:]' '[:lower:]' 2>/dev/null || printf '%s' "$INPUT")
+    #
+    # With jq, read the same channel as the node path below: the stderr of a
+    # failed command. A payload jq cannot read keeps the coarse scan.
+    local lower="" text="$INPUT" jq_err=""
+    if [ -n "$tname" ] && command -v jq >/dev/null 2>&1 \
+       && jq_err=$(printf '%s' "$INPUT" | jq -er '
+         .tool_response as $r
+         | if ($r | type) != "object" then ""
+           elif ($r.success == false) or ($r.is_error == true) or ($r.isError == true)
+             or ($r.error == true) or (($r.error | type) == "string" and $r.error != "")
+             or ($r.interrupted == true)
+             or any($r.exit_code, $r.exitCode, $r.code, $r.returncode, $r.status; type == "number" and . != 0)
+           then ($r.stderr | if type == "string" then . else "" end)
+           else "" end' 2>/dev/null); then
+      text="$jq_err"
+    fi
+    lower=$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]' 2>/dev/null || printf '%s' "$text")
     _billing_kw_strict "$lower"
     return $?
   fi
@@ -326,6 +341,11 @@ shim_policy_short_circuit() {
     if _turn_budget_configured && [ "${#REA_ARGV[@]}" -gt 0 ]; then
       return 1
     fi
+    return 0
+  fi
+  # No CLI can run (node missing, or the CLI failed the sandbox check): the
+  # runtime refuses next without asking whether this was a billing failure.
+  if [ "${#REA_ARGV[@]}" -eq 0 ] && ! shim_cli_missing_relevant; then
     return 0
   fi
   return 1

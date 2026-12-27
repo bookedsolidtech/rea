@@ -699,6 +699,14 @@ describe('Class G — policy refusal + env-var non-participation', () => {
     const r = runAllowlist('pnpm install');
     expect(r.stdout).toBe('refuse');
   });
+  it.each([
+    'bootstrap_allowlist: { enabled: false } # disabled',
+    'bootstrap_allowlist: # disabled\n  enabled: false # really',
+  ])('an opt-out with a YAML comment refuses: %j', async (optOut) => {
+    await withDefaultFixture();
+    await writePolicy(`${DEFAULT_POLICY}${optOut}\n`);
+    expect(runAllowlist('pnpm install').stdout).toBe('refuse');
+  });
   it('G.2 — env-var REA_BOOTSTRAP_ALLOW=1 does NOT participate', async () => {
     await withDefaultFixture();
     await writePolicy(DISABLED_POLICY);

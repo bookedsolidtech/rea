@@ -1188,7 +1188,12 @@ async function writeInstallManifest(
       const localSha = await sha256OfFile(dst);
       sha256 = written.has(realPathOrSelf(dst))
         ? localSha
-        : baselineSha({ localSha, canonicalSha, prior: priorByPath.get(c.destRelPath) });
+        : baselineSha({
+            localSha,
+            canonicalSha,
+            prior: priorByPath.get(c.destRelPath),
+            earlierSha: c.earlierAbsPath && (await sha256OfFile(c.earlierAbsPath)),
+          });
     }
     entries.push({ path: c.destRelPath, sha256, source: c.source });
   }

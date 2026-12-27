@@ -18,6 +18,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectDriftReport } from './doctor.js';
 import { runInit } from './init.js';
+import { enumerateCanonicalFiles } from './install/canonical.js';
 import type { InstallManifest } from './install/manifest-schema.js';
 import { fallbackHookContent } from './install/pre-push.js';
 import { sha256OfBuffer } from './install/sha.js';
@@ -65,8 +66,10 @@ async function scratch(prefix: string): Promise<string> {
 const git = (...args: string[]): Promise<unknown> => execFileAsync('git', ['-C', dir, ...args]);
 const at = (rel: string): string => path.join(dir, rel);
 const read = (rel: string): Promise<string> => fs.readFile(at(rel), 'utf8');
-const canonical = (rel: string): Promise<string> =>
-  fs.readFile(path.join(PKG_ROOT, rel.replace('.claude/hooks/', 'hooks/')), 'utf8');
+const canonical = async (rel: string): Promise<string> => {
+  const entry = (await enumerateCanonicalFiles()).find((f) => f.destRelPath === rel);
+  return fs.readFile(entry!.sourceAbsPath, 'utf8');
+};
 
 async function write(rel: string, content: string): Promise<void> {
   await fs.mkdir(path.dirname(at(rel)), { recursive: true });
@@ -303,6 +306,37 @@ describe('hooks the installers generate at .husky/ (core.hooksPath=.husky)', () 
     await init();
     expect(await read(HUSKY)).toBe(fallbackHookContent());
     await expectUntouched();
+  });
+
+  it.each(['upgrade', 'init, then upgrade'])(
+    'the older packaged pre-push without a manifest is refreshed by %s',
+    async (steps) => {
+      await init();
+      const older = await fs.readFile(path.join(PKG_ROOT, HUSKY), 'utf8');
+      expect(older).not.toBe(await canonical(HUSKY));
+      await write(HUSKY, older);
+      await fs.rm(at(MANIFEST));
+      if (steps !== 'upgrade') await init();
+      await runUpgrade({ yes: true });
+      expect(await read(HUSKY)).toBe(await canonical(HUSKY));
+    },
+  );
+
+  it('the older packaged pre-push, put back over a newer one, is kept', async () => {
+    await init();
+    await runUpgrade({ yes: true });
+    const newer = await canonical(HUSKY);
+    await write(HUSKY, newer);
+    await editManifest((m) => {
+      for (const e of m.files) if (e.path === HUSKY) e.sha256 = sha256OfBuffer(newer);
+    });
+    const older = await fs.readFile(path.join(PKG_ROOT, HUSKY), 'utf8');
+    await write(HUSKY, older);
+    for (let i = 0; i < 2; i += 1) {
+      await runUpgrade({ yes: true });
+      expect(await read(HUSKY)).toBe(older);
+      expect(await recordedSha(HUSKY)).not.toBe(sha256OfBuffer(older));
+    }
   });
 
   it.each(['with the rea markers', 'without them'])(

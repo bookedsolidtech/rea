@@ -86,6 +86,10 @@ export type ManifestEntry = z.infer<typeof ManifestEntrySchema>;
  * canonical SHA. Either way the file keeps reading as locally modified on
  * every later run. No schema change: older rea versions read this correctly.
  *
+ * `earlierSha` is an older version of the file that rea also shipped. Local
+ * bytes that match it are rea's own if the manifest has no entry for the file.
+ * With one, that baseline decides: someone may have put the older file back.
+ *
  * Not for a file the current run wrote: a git-hook installer can write a body
  * that differs from the packaged copy. Record that file's on-disk SHA instead,
  * or the untouched hook would read as locally modified forever.
@@ -94,9 +98,11 @@ export function baselineSha(input: {
   localSha: string;
   canonicalSha: string;
   prior: ManifestEntry | undefined;
+  earlierSha?: string | undefined;
 }): string {
   if (input.localSha === input.canonicalSha) return input.canonicalSha;
-  return input.prior?.sha256 ?? input.canonicalSha;
+  if (input.prior) return input.prior.sha256;
+  return input.localSha === input.earlierSha ? input.localSha : input.canonicalSha;
 }
 
 export const InstallManifestSchema = z

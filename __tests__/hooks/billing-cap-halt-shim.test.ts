@@ -831,3 +831,54 @@ describe('hooks/billing-cap-halt.sh — turn-budget shim wiring (round-30 F1/F2)
     },
   );
 });
+
+describe('hooks/billing-cap-halt.sh — an installed CLI that cannot run', () => {
+  const HALT_POLICY = NO_TB_OPTOUT_POLICY.replace(
+    'enabled: false',
+    'enabled: true\n  billing_error_response: halt',
+  );
+  const mention = (tool: string, stderr = ''): string =>
+    JSON.stringify({
+      tool_name: tool,
+      tool_input: { command: 'cat notes' },
+      tool_response: { stdout: 'the spending cap is reached', stderr, exit_code: 0 },
+    });
+  const CASES: Array<[string, string, number]> = [
+    ['a successful Bash command that prints a billing phrase', mention('Bash'), 0],
+    ['a successful Bash command with the phrase on stderr', mention('Bash', 'spending cap'), 0],
+    ['another tool whose output has a billing phrase', mention('Read'), 0],
+    ['a failed Bash command with a billing error', failedPayload('x', 'insufficient_quota'), 2],
+  ];
+
+  it.skipIf(!bashExists()).each(CASES)('sandbox check failed: %s', (_name, payload, status) => {
+    expect(runShimSandboxEscape(HALT_POLICY, payload)).toBe(status);
+  });
+
+  it.skipIf(!bashExists())('node missing: only a billing failure is refused', () => {
+    const bin = makeNodeAbsentBin();
+    if (bin === null) return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bch-nonode-cli-'));
+    try {
+      fs.mkdirSync(path.join(dir, '.rea'));
+      fs.mkdirSync(path.join(dir, 'dist', 'cli'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.rea', 'policy.yaml'), HALT_POLICY);
+      fs.writeFileSync(path.join(dir, 'dist', 'cli', 'index.js'), '');
+      const hasJq = fs.existsSync(path.join(bin, 'jq'));
+      for (const [name, payload, status] of CASES) {
+        // Without jq, the text of a Bash payload cannot be split by channel.
+        if (!hasJq && name.startsWith('a successful Bash')) continue;
+        const res = spawnSync('bash', [SHIM], {
+          cwd: dir,
+          env: { PATH: bin, CLAUDE_PROJECT_DIR: dir, HOME: dir },
+          input: payload,
+          encoding: 'utf8',
+          timeout: 20_000,
+        });
+        expect(res.status, name).toBe(status);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+});
