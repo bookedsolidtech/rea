@@ -621,6 +621,205 @@ describe.skipIf(!ENABLED)('a plain folder with stricter rules than the project a
     },
   );
 
+  it.concurrent.each<[string, Tool, string]>([
+    ['blocked-paths-bash-gate', 'Bash', 'echo x > private/a.txt'],
+    ['blocked-paths-enforcer', 'Write', '$N/private/a.txt'],
+    ['verify-gate-bash-gate', 'Bash', 'echo x > .rea/tasks.jsonl'],
+    ['verify-gate', 'Write', '$N/.rea/tasks.jsonl'],
+  ])(
+    'a session in N does not use an install of O that ignores the rules of N: %s',
+    async (hook, tool, arg) => {
+      // As before 0.54.4: the gate does not use nested-rules.js, which a newer
+      // build left behind. O's own rules allow the call.
+      const f = fixture('plain', false, OWN_RULES, `-old-cli-${hook}`, ({ O }) => {
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+        const dist = `${O}/node_modules/@bookedsolid/rea/dist`;
+        fs.writeFileSync(`${dist}/hooks/${hook}/index.js`, '');
+        fs.writeFileSync(
+          `${dist}/cli/index.js`,
+          `if (process.argv.includes('--help')) console.log('${hook}');`,
+        );
+      });
+      const r = await run(hook, f, 'in N', tool, arg, '', { session: '$N' });
+      expect(r.status).toBe(2);
+    },
+  );
+
+  // The rules of O hold in N without a usable CLI. `old` plants an install from
+  // before 0.54.4 in N; `no policy` leaves N with an empty .rea.
+  describe.each(['none', 'old', 'no policy'])('install in N: %s', (install) => {
+    it.concurrent.each<[string, Tool, string, number]>([
+      ['blocked-paths-bash-gate', 'Bash', 'echo x > ../../secret/a.txt', 2],
+      ['blocked-paths-bash-gate', 'Bash', 'echo x > deep/a.txt', 2],
+      ['blocked-paths-enforcer', 'Write', '$O/secret/a.txt', 2],
+      ['protected-paths-bash-gate', 'Bash', 'echo x > ../../kept/a.txt', 2],
+      ['settings-protection', 'Write', '$O/kept/a.txt', 2],
+      ['blocked-paths-bash-gate', 'Bash', 'echo x > ok.txt', 0],
+      ['blocked-paths-enforcer', 'Write', '$N/ok.txt', 0],
+      ['settings-protection', 'Write', '$N/ok.txt', 0],
+    ])('O still governs a session in N: %s %s %s', async (hook, tool, arg, status) => {
+      const f = fixture('plain', false, LAX, `-outer-${install}-${hook}`, ({ O, N }) => {
+        const inner = path.relative(O, N);
+        fs.writeFileSync(
+          `${O}/.rea/policy.yaml`,
+          `${HEADER}blocked_paths:\n  - secret/\n  - ${inner}/deep/\nprotected_writes:\n  - kept/\n`,
+        );
+        if (install === 'old') {
+          fs.cpSync(`${O}/node_modules`, `${N}/node_modules`, { recursive: true });
+          fs.writeFileSync(`${N}/node_modules/@bookedsolid/rea/dist/hooks/${hook}/index.js`, '');
+          fs.writeFileSync(
+            `${N}/node_modules/@bookedsolid/rea/dist/cli/index.js`,
+            `if (process.argv.includes('--help')) console.log('${hook}');`,
+          );
+        }
+        if (install === 'no policy') fs.rmSync(`${N}/.rea/policy.yaml`);
+        fs.rmSync(`${O}/node_modules`, { recursive: true });
+      });
+      const r = await run(hook, f, 'in N', tool, arg, '', { session: '$N' });
+      expect(r.status).toBe(status);
+    });
+  });
+
+  const LISTS = [
+    'secret/',
+    'packages/x/src/deep/',
+    '*.pem',
+    'foo*bar',
+    'new?log',
+    'packages/*/own/',
+    'Mixed/',
+  ]
+    .map((entry) => `  - "${entry}"\n`)
+    .join('');
+  it.concurrent.each<[string, string, number]>([
+    ['secret', 'a.txt', 2],
+    ['packages/x/src', 'deep/a.txt', 2],
+    ['packages/x', 'own/a.txt', 2],
+    ['packages/x', 'key.pem', 2],
+    ['', 'key.pem', 2],
+    ['', 'foo123bar', 2],
+    ['', 'new-log', 2],
+    ['', 'mixed/a.txt', 2],
+    ['', 'SECRET/a.txt', 2],
+    ['packages/x/src', 'ok.txt', 0],
+    ['', 'ok.txt', 0],
+  ])('without an install, a write in "%s" to %s follows the rules', async (sub, file, status) => {
+    const f = fixture('plain', false, LAX, '-from-folder', ({ O, N }) => {
+      fs.writeFileSync(
+        `${O}/.rea/policy.yaml`,
+        `${HEADER}blocked_paths:\n${LISTS}protected_writes:\n${LISTS}`,
+      );
+      fs.rmSync(`${N}/.rea`, { recursive: true });
+      fs.rmSync(`${O}/node_modules`, { recursive: true });
+    });
+    for (const [hook, tool, target] of [
+      ['blocked-paths-bash-gate', 'Bash', `echo x > ${file}`],
+      ['protected-paths-bash-gate', 'Bash', `echo x > ${file}`],
+      ['blocked-paths-enforcer', 'Write', file],
+      ['blocked-paths-enforcer', 'Write', path.join('$O', sub, file)],
+      ['settings-protection', 'Write', file],
+    ] as const) {
+      const r = await run(hook, f, 'in O', tool, target, sub);
+      expect(r.status, `${hook} ${target}`).toBe(status);
+    }
+  });
+
+  it.concurrent.each([
+    ['link/x.txt', 2],
+    ['link/new/x.txt', 2],
+    ['file-link', 2],
+    ['chain', 2],
+    ['other/x.txt', 0],
+  ])('without an install, a link to a blocked folder: %s', async (file, status) => {
+    const f = fixture('plain', false, OWN_RULES, '-links', ({ O, N }) => {
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, `${LAX}blocked_paths: ['foo*bar/*']\n`);
+      fs.mkdirSync(`${O}/foobar`);
+      fs.mkdirSync(`${N}/other`);
+      fs.symlinkSync('../../foobar', `${N}/link`);
+      fs.symlinkSync('../../foobar/new.txt', `${N}/file-link`);
+      fs.symlinkSync('other/hop', `${N}/chain`);
+      fs.symlinkSync('../file-link', `${N}/other/hop`);
+      fs.rmSync(`${O}/node_modules/@bookedsolid/rea/dist`, { recursive: true });
+    });
+    for (const target of [file, path.join('$N', file)]) {
+      const r = await run('blocked-paths-enforcer', f, 'in N', 'Write', target, '', {
+        session: '$N',
+      });
+      expect(r.status, target).toBe(status);
+    }
+  });
+
+  it.concurrent.each<[string, number]>([
+    ['make all', 2],
+    ['make   all', 2],
+    ['some-tool --fast', 2],
+    ['pnpm install', 0],
+    ['pnpm install && make all', 2],
+    ['Git push -f origin main', 2],
+    ['git status --short', 0],
+    ['git status; git push', 2],
+    ['git status ; git push --force origin main', 2],
+    ['git status > a.txt; rm -rf b', 2],
+    ['git status\nrm -rf b', 2],
+    ['node --run build', 2],
+    ['yarn build', 2],
+    ['git diff --output=x', 2],
+    ['ls', 0],
+  ])('with an install too old for N, dangerous-bash-interceptor: %s', async (cmd, status) => {
+    const f = fixture('plain', false, OWN_RULES, '-old-delegate', ({ O, N }) => {
+      fs.writeFileSync(
+        `${O}/.rea/policy.yaml`,
+        `${LAX}context_protection:\n  delegate_to_subagent:\n    - "npx some-tool"\n    - pnpm run build\n`,
+      );
+      fs.writeFileSync(
+        `${N}/package.json`,
+        '{"name":"n","devDependencies":{"@bookedsolid/rea":"^0.54.0"}}',
+      );
+      const dist = `${O}/node_modules/@bookedsolid/rea/dist`;
+      fs.writeFileSync(`${dist}/hooks/dangerous-bash-interceptor/index.js`, '');
+      fs.writeFileSync(
+        `${dist}/cli/index.js`,
+        `if (process.argv.includes('--help')) console.log('dangerous-bash-interceptor');`,
+      );
+    });
+    const r = await run('dangerous-bash-interceptor', f, 'in N', 'Bash', cmd, '', {
+      session: '$N',
+    });
+    expect(r.status).toBe(status);
+  });
+
+  it.concurrent.each<[boolean, number]>([
+    [true, 0],
+    [false, 2],
+  ])('no install, bootstrap_allowlist.enabled: %s in O → exit %i in N', async (enabled, status) => {
+    const f = fixture('plain', false, OWN_RULES, '-bootstrap-opt-out', ({ O, N }) => {
+      fs.writeFileSync(
+        `${O}/.rea/policy.yaml`,
+        `${LAX}bootstrap_allowlist:\n  enabled: ${enabled}\n`,
+      );
+      fs.writeFileSync(
+        `${N}/package.json`,
+        '{"name":"n","devDependencies":{"@bookedsolid/rea":"^0.54.0"}}',
+      );
+      fs.rmSync(`${O}/node_modules/@bookedsolid/rea/dist`, { recursive: true });
+    });
+    const r = await run('dangerous-bash-interceptor', f, 'in N', 'Bash', 'pnpm install', '', {
+      session: '$N',
+    });
+    expect(r.status, r.stderr).toBe(status);
+  });
+
+  it.concurrent('a repository inside another one does not take its freeze', async () => {
+    const f = fixture('plain', true, OWN_RULES, '-parent-repo', ({ O, N }) => {
+      execFileSync('git', ['init', '-q', N]);
+      fs.writeFileSync(`${O}/.rea/HALT`, 'parent frozen');
+    });
+    const r = await run('dangerous-bash-interceptor', f, 'in N', 'Bash', 'ls', '', {
+      session: '$N',
+    });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
   // N is lax and the project around it is strict: O's rules must hold.
   it.concurrent.each<[boolean, string, string]>([
     [true, COAUTHOR, 'attribution-advisory'],

@@ -102,9 +102,15 @@ fi
 # posture for a blocking gate). Without this the gate would forward through
 # the global CLI regardless, leaving the repo-level veto ineffective for
 # push/commit enforcement while the shims honor it.
-if [ "${TRUST_TIER:-project}" = "global" ] && shim_global_tier_vetoed; then
-  REA_ARGV=()
-  TRUST_TIER="project"
+# Every project around the call counts; an older, customized shim-runtime.sh
+# may only know how to ask one.
+if [ "${TRUST_TIER:-project}" = "global" ]; then
+  _lrg_veto=shim_global_tier_vetoed
+  declare -F _shim_any_root_vetoes_global >/dev/null 2>&1 && _lrg_veto=_shim_any_root_vetoes_global
+  if "$_lrg_veto"; then
+    REA_ARGV=()
+    TRUST_TIER="project"
+  fi
 fi
 
 # Round-5 P1 fix: sandbox-check the CLI BEFORE any policy-get

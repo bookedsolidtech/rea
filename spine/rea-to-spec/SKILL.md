@@ -36,8 +36,14 @@ Keep it **one document**. If it wants to become many, the work wants slicing —
 Write the spec as a durable, in-repo, committed file (a spec path under the repo's docs/spec convention). Then bind it to the tracker so the gates can see it. The tracker is **`.rea/tasks.jsonl`**, via the `rea tasks` CLI:
 
 ```bash
+# rea-grill already added a task for this goal: set the spec on that one
+rea tasks spec T-0004 --set docs/specs/<name>.md --requires-spec
+
+# No task yet: add one
 rea tasks add --subject "<goal>" --requires-spec --spec docs/specs/<name>.md
 ```
+
+Never add a second task for the same goal. The first one would stay open without a spec.
 
 The `--spec` reference is what the spec gate reads: a non-trivial task must point at a spec file that exists and is committed before implement-phase commits proceed. `rea-to-spec` produces exactly that artifact.
 

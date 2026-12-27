@@ -41,33 +41,7 @@ shim_cli_missing_relevant() {
   if [ -z "$cli_missing_file_path" ]; then
     return 1
   fi
-  local policy_file="${REA_ROOT}/.rea/policy.yaml"
-  if [ ! -f "$policy_file" ]; then
-    return 1
-  fi
-  # 0.37.0: route blocked_paths reads through the unified policy-reader.
-  # shellcheck source=_lib/policy-reader.sh
-  source "$(dirname "$0")/_lib/policy-reader.sh"
-  local entry base
-  while IFS= read -r entry; do
-    [ -z "$entry" ] && continue
-    # Substring scan — for directory prefixes the entry ends with /
-    # and any file_path under it matches. Glob entries fall back to
-    # the same substring test (over-trigger is fine — the CLI does
-    # the precise evaluation when reachable).
-    base="$entry"
-    case "$base" in
-      */) base="${base%/}" ;;
-    esac
-    case "$base" in
-      *'*'*) base="${base%%\**}" ;;
-    esac
-    [ -z "$base" ] && continue
-    case "$cli_missing_file_path" in
-      *"$base"*) return 0 ;;
-    esac
-  done < <(policy_reader_get_list blocked_paths 2>/dev/null)
-  return 1
+  _shim_rules_match blocked_paths "$cli_missing_file_path"
 }
 
 # shellcheck source=_lib/shim-runtime.sh

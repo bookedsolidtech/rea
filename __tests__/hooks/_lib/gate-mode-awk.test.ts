@@ -364,6 +364,17 @@ describe.each(COPIES)('gate-mode parser: %s', (_label, source, fn, key, sibling)
     const body = extractFunction(source(), fn);
     expect(runMode(body, fn, fill(policy, key, sibling), key)).toBe(expected);
   });
+
+  it.skipIf(process.getuid?.() === 0)('a policy that cannot be read counts as enforce', () => {
+    const policy = path.join(root, '.rea', 'policy.yaml');
+    fs.writeFileSync(policy, '');
+    fs.chmodSync(policy, 0o200);
+    try {
+      expect(runMode(extractFunction(source(), fn), fn, '', key)).toBe('enforce');
+    } finally {
+      fs.chmodSync(policy, 0o600);
+    }
+  });
 });
 
 describe('gate-mode parser: review-gate precedence on one line', () => {

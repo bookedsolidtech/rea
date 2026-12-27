@@ -18,8 +18,8 @@ every boundary so a clean context window can always resume.
 | align (fuzzy) | **rea-wayfinder** | For large/uncertain work: chart a map of decision-tickets vs implementation-tickets, fan out research, run throwaway prototypes, schedule tickets mid-session. |
 | spec | **rea-to-spec** | Compress the aligned discussion into ONE durable spec document. |
 | slice | **rea-to-tickets** | Cut the spec into context-window-sized tickets with blocking dependencies. |
-| implement | **rea-implement** | Build ONE ticket at a time in a clean context, against the spec; close with recorded evidence. |
-| review | **rea-code-review** | Fresh-eyes review against the spec and house standards. Prose-aware. |
+| implement | **rea-implement** | Build ONE ticket at a time in a clean context, against the spec; hand it to review with recorded evidence. |
+| review | **rea-code-review** | Fresh-eyes review against the spec and house standards; closes the ticket on a pass. Prose-aware. |
 
 The flow, end to end:
 
@@ -27,7 +27,7 @@ The flow, end to end:
 rea-grill  OR  rea-wayfinder  ← ALIGN: interview until shared understanding, recorded as artifacts
    → rea-to-spec              ← compress into one durable destination doc  (gated work HALTS here for ratification)
       → rea-to-tickets        ← slice into smart-zone units with blocking deps
-         → rea-implement      ← build one ticket, clean context, evidence-before-close
+         → rea-implement      ← build one ticket, clean context, evidence-before-review
             → rea-code-review ← fresh sub-agent checks work vs SPEC and vs STANDARDS
                → human review
 ```
@@ -41,7 +41,7 @@ other tool they use follows your normal permission settings.
 The spine is not ceremony for its own sake. Over-processing a trivial change is the
 fastest way to make a team abandon process — so the spine **degrades**:
 
-- A **single smart-zone task** (a one-line fix, a rename) skips straight to `rea-implement`.
+- A **single smart-zone task** (a one-line fix, a rename) skips straight to `rea-implement`, with a task but no spec.
   `rea-grill` says so itself and does not manufacture an interview.
 - `rea-wayfinder` degrades to a single `rea-grill` when the work turns out small.
 
@@ -70,8 +70,8 @@ Two consequences worth stating plainly:
 ## The tracker
 
 The spine's shared state — tickets, dependencies, evidence — lives in **`.rea/tasks.jsonl`**,
-managed only through the **`rea tasks`** CLI (`add`, `start`, `activate`, `evidence`,
-`complete`, `list`, `show`). Never hand-edit the store, and never use the legacy `.reagent/`
+managed only through the **`rea tasks`** CLI (`add`, `spec`, `start`, `activate`,
+`evidence`, `complete`, `list`, `show`). Never hand-edit the store, and never use the legacy `.reagent/`
 path — that naming is dead.
 
 Closing a ticket requires **evidence before complete**: record a real verification artifact

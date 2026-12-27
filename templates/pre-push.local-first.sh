@@ -243,7 +243,7 @@ _rea_review_gate_mode() {
       else if (lgp) print (lgv=="off" ? "off" : "enforce")
       else print "off"
     }
-  ' "$_rea_pol" 2>/dev/null)
+  ' "$_rea_pol" 2>/dev/null) || { printf 'enforce'; return 0; }
   case "$_rea_m" in
     enforce) printf 'enforce' ;;
     shadow) printf 'shadow' ;;

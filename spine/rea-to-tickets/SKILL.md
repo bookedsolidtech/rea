@@ -27,15 +27,28 @@ The tracker is **`.rea/tasks.jsonl`**, managed only through the `rea tasks` CLI.
 rea tasks add --subject "<one smart-zone unit>" --spec docs/specs/<name>.md --requires-spec
 ```
 
+If `rea-wayfinder` already put implementation-tickets on the tracker, keep them and set the spec on each one. Add new tickets only for units that have none:
+
+```bash
+rea tasks spec T-0004 --set docs/specs/<name>.md --requires-spec
+```
+
+The task that `rea-grill` or `rea-to-spec` added for the whole goal is not a ticket. Once every slice is on the tracker, close it with the spec as its evidence, so that nobody picks up the unsliced goal:
+
+```bash
+rea tasks evidence T-0001 --add docs/specs/<name>.md
+rea tasks complete T-0001
+```
+
 Encode blocking dependencies so the frontier is ordered:
 
 ```bash
-rea tasks add --subject "<dependent unit>" --spec docs/specs/<name>.md --blocked-by T-0004 T-0007
+rea tasks add --subject "<dependent unit>" --spec docs/specs/<name>.md --requires-spec --blocked-by T-0004 T-0007
 ```
 
 - `--spec` binds every ticket back to the durable spec, so the spec gate and any resuming context can find the source of truth.
 - `--requires-spec` marks non-trivial tickets so the spec gate applies to their implement-phase commits.
-- `--blocked-by` records the dependency edges. Use `rea tasks list` to read the frontier and see what is unblocked and ready.
+- `--blocked-by` records the dependency edges. Use `rea tasks list --json` to read them back: a ticket is ready when everything in its `blocked_by` is completed. The plain list does not show dependencies.
 
 ## Precondition
 

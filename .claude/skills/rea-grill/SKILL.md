@@ -16,7 +16,7 @@ The spine is: **align → spec → slice → implement → review.** `rea-grill`
 
 Over-ceremony on trivial work is the documented process-killer. Before interviewing, judge the size of the work:
 
-- **Single smart-zone task** — a one-line fix, a rename, a well-specified change that fits one clean context and has no open decisions → **skip the interview. Say so plainly and go straight to `rea-implement`.** Do not manufacture questions. Do not open a spec.
+- **Single smart-zone task** — a one-line fix, a rename, a well-specified change that fits one clean context, has no open decisions, and is not policy-gated, governance or live-surface work (that always needs a spec, however small) → **skip the interview. Say so plainly, add a task for it (`rea tasks add --subject "<the task>"`) and go straight to `rea-implement`.** Do not manufacture questions. Do not open a spec.
 - **Fuzzy or large work** — open decisions, unclear scope, spans multiple context windows, or research needed → this is `rea-wayfinder` territory, not a single grill. Hand off to `rea-wayfinder`.
 - **Everything in between** — a known-shaped task with a few real unknowns → run the grill below.
 
@@ -57,7 +57,7 @@ When alignment is reached, the next step depends on the work:
 
 - **Normal work** → `rea-to-spec` (compress this discussion into one durable spec document).
 - **Policy-gated / HITL / governance work** → still `rea-to-spec`, but the spine **halts at the spec** and waits for human ratification. Do not auto-advance to `rea-to-tickets` or `rea-implement` on gated work. State this to the operator.
-- **Trivial work** (the degrade case) → `rea-implement` directly, no spec.
+- **Trivial work** (the degrade case, never gated work) → add a task without `--requires-spec`, then `rea-implement` directly, no spec.
 
 ## Boundaries (skills orchestrate, hooks gate)
 

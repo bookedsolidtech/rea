@@ -320,7 +320,7 @@ _rea_spec_gate_mode() {
     # An unterminated flow map is an unparseable policy: if it names this gate,
     # bias fail-closed.
     END { if (best==2 || (d>0 && seen)) print "enforce"; else if (best==1) print "shadow" }
-  ' "\$_rea_pol" 2>/dev/null)
+  ' "\$_rea_pol" 2>/dev/null) || { printf 'enforce'; return 0; }
   case "\$_rea_m" in
     enforce) printf 'enforce' ;;
     shadow) printf 'shadow' ;;
