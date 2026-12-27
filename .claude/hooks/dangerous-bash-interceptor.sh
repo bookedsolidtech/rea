@@ -71,6 +71,9 @@ shim_cli_missing_relevant() {
       *) return 1 ;;
     esac
   fi
+  # So does looking a package up, which often comes before an install.
+  [[ $cli_missing_cmd =~ ^p?npm\ (view|info)\ [a-z0-9@][a-z0-9@/._^~-]*(\ (--json|[a-z][a-z0-9._-]*))*$ ]] \
+    && return 1
   cli_missing_cmd=$(printf '%s' "$cli_missing_cmd" | tr '[:space:]' ' ')
   case "$cli_missing_cmd" in
     *"git "*) return 0 ;;
