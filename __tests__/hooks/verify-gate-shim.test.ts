@@ -475,4 +475,38 @@ describe.skipIf(!CLI_MISSING_ENABLED)('verify-gate shims — round-53 P1 CLI-mis
       fs.rmSync(d, { recursive: true, force: true });
     }
   });
+
+  // An install that is a link out of the project fails the sandbox check.
+  function linkInstallOutside(d: string): void {
+    fs.mkdirSync(path.join(d, 'node_modules', '@bookedsolid'), { recursive: true });
+    fs.symlinkSync(REPO_ROOT, path.join(d, 'node_modules', '@bookedsolid', 'rea'));
+  }
+
+  it.each([
+    ['enforce', 2],
+    ['shadow', 0],
+    ['off', 0],
+  ] as const)('%s + a CLI that fails the sandbox check: store writes exit %i', (mode, status) => {
+    const d = mkRepo(g2PolicyText(mode));
+    try {
+      linkInstallOutside(d);
+      const bashWrite = JSON.stringify({
+        tool_name: 'Bash',
+        cwd: d,
+        tool_input: { command: 'echo x > .rea/tasks.jsonl' },
+      });
+      for (const [shim, payload] of [
+        [EDITOR_SHIM, storeWrite(d)],
+        [BASH_SHIM, bashWrite],
+      ] as const) {
+        const r = runFull(shim, d, payload);
+        expect(r.status, shim).toBe(status);
+        if (mode === 'enforce') expect(r.stderr).toContain('CONFIG-ERROR');
+        if (mode !== 'off') expect(r.stderr).toContain('failed the sandbox check');
+      }
+      expect(runFull(EDITOR_SHIM, d, nonStoreWrite(d)).status).toBe(0);
+    } finally {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
 });
