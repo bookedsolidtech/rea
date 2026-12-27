@@ -1,20 +1,21 @@
 ---
 name: rea-implement
-description: "Execute ONE ticket at a time in a clean context, built against the spec, then close it with recorded evidence via rea tasks (evidence BEFORE complete). Clears context between tickets to stay in the smart zone. If a rea gate, drift-check, or HALT fires, PARKS the work as an artifact awaiting a verdict — never bypasses, never prompts mid-run."
+description: "Execute ONE ticket at a time in a clean context, built against the spec, then record the evidence via rea tasks and hand it to rea-code-review, which closes it on a pass (evidence BEFORE complete). Clears context between tickets to stay in the smart zone. If a rea gate, drift-check, or HALT fires, PARKS the work as an artifact awaiting a verdict — never bypasses, never prompts mid-run."
 argument-hint: "<ticket id>"
+context: fork
 allowed-tools:
   - Bash(rea tasks:*)
 ---
 
 # rea-implement — Build One Ticket, Clean Context, Verified Close
 
-`rea-implement` is the *build* stage of the spine. It executes **one ticket at a time**, in a clean context, against the spec — and closes the ticket only with recorded evidence. It is the workhorse; the discipline that makes it work is *smallness and freshness*.
+`rea-implement` is the *build* stage of the spine. It executes **one ticket at a time**, in a clean context, against the spec — and hands the ticket to review only with recorded evidence. It is the workhorse; the discipline that makes it work is *smallness and freshness*.
 
 ## One ticket, one clean context
 
-- Pick a **single unblocked ticket** from the tracker (`rea tasks list`). If it is blocked, resolve or pick a different one — do not build ahead of dependencies.
+- Pick a **single unblocked ticket** from the tracker. `rea tasks list --json` shows each ticket's `blocked_by`; the plain list does not. A ticket is ready when everything in it is completed. If it is blocked, resolve or pick a different one — do not build ahead of dependencies.
 - Load the **spec** the ticket references (`--spec` path) and the ticket's own done-definition. Build to the spec, not to memory of the conversation.
-- **Clear context between tickets.** Do not carry one ticket's working set into the next. Each ticket starts fresh so every unit runs in the smart zone where the model is sharp. The spec + ticket are the durable artifacts that make a cold start possible.
+- **Clear context between tickets.** This skill starts in a context of its own, so run it once per ticket and pass the ticket id. Do not carry one ticket's working set into the next. Each ticket starts fresh so every unit runs in the smart zone where the model is sharp. The spec + ticket are the durable artifacts that make a cold start possible.
 
 Mark the ticket in-flight as you go:
 
@@ -25,22 +26,19 @@ rea tasks activate T-0004
 
 ## The degrade case
 
-If you arrived here directly from `rea-grill`'s degrade branch — a single smart-zone task with no spec — just do the work and verify it. The ceremony is proportional to the work; a trivial fix does not need a spec to point at. Everything below about evidence-before-close still applies.
+If you arrived here directly from `rea-grill`'s degrade branch — a single smart-zone task with no spec — just do the work and verify it. If it has no ticket yet, add one first with `rea tasks add --subject "<the task>"`, so it can carry evidence and be closed. The ceremony is proportional to the work; a trivial fix does not need a spec to point at. Everything below about evidence and review still applies.
 
-## Verify, then close — evidence before complete
+## Verify, then hand over — evidence before complete
 
-A ticket is not done because the code was written. It is done when there is **evidence it works.** The tracker enforces this: `rea tasks complete` **refuses** unless the ticket carries non-blank evidence. So the close sequence is always two steps, in order:
+A ticket is not done because the code was written. It is done when there is **evidence it works.** The tracker enforces this: `rea tasks complete` **refuses** unless the ticket carries non-blank evidence. Record it, and leave the ticket open: `rea-code-review` closes it when the review passes. Closing it earlier would release the tickets it blocks before anyone has checked the work.
 
 ```bash
-# 1. Record the verification artifact(s) FIRST
+# Record the verification artifact(s)
 rea tasks evidence T-0004 --add artifacts/T-0004/test-output.txt
 rea tasks evidence T-0004 --add artifacts/T-0004/verify-transcript.md
-
-# 2. Only then close
-rea tasks complete T-0004
 ```
 
-Evidence is a real artifact: test output, a verify-run transcript, a render or screenshot directory, a migration diff. Not a claim — a file. Produce it, record its path with `rea tasks evidence`, and only then `rea tasks complete`. Never invent a path; the file must exist.
+Evidence is a real artifact: test output, a verify-run transcript, a render or screenshot directory, a migration diff. Not a claim — a file. Produce it and record its path with `rea tasks evidence`. Never invent a path; the file must exist.
 
 ## Gates and HALT — PARK, never bypass (non-negotiable)
 
@@ -56,7 +54,7 @@ A gate that stops you is the system working, not an obstacle. The parked artifac
 
 ## Handoff
 
-When a ticket closes with evidence, the implementation is ready for `rea-code-review` — a fresh-eyes pass against the spec. Then move to the next unblocked ticket in its own clean context.
+When the evidence is recorded, the implementation is ready for `rea-code-review` — a fresh-eyes pass against the spec. If the review leaves findings, the same ticket comes back here: read the review in its evidence and rework it. After a pass, move to the next unblocked ticket in its own clean context.
 
 ## Boundaries
 

@@ -40,7 +40,8 @@ shim_cli_missing_relevant() {
       (.tool_input.file_path // .tool_input.notebook_path // "") | tostring
     ' 2>/dev/null || true)
   else
-    cli_missing_file_path="$INPUT"
+    cli_missing_file_path=$(_shim_payload_string tool_input.file_path tool_input.notebook_path) \
+      || cli_missing_file_path="$INPUT"
   fi
   if [ -z "$cli_missing_file_path" ]; then
     return 1
@@ -64,25 +65,7 @@ shim_cli_missing_relevant() {
     *".claude\\"*|*".husky\\"*|*".rea\\"*) return 0 ;;
     *"..%2F"*|*"%2E%2E"*) return 0 ;;
   esac
-  # 0.37.0: route protected_writes reads through the unified policy-reader.
-  local policy_file="${REA_ROOT}/.rea/policy.yaml"
-  if [ -f "$policy_file" ]; then
-    # shellcheck source=_lib/policy-reader.sh
-    source "$(dirname "$0")/_lib/policy-reader.sh"
-    local entry base
-    while IFS= read -r entry; do
-      [ -z "$entry" ] && continue
-      base="$entry"
-      case "$base" in
-        */) base="${base%/}" ;;
-      esac
-      [ -z "$base" ] && continue
-      case "$cli_missing_file_path" in
-        *"$base"*) return 0 ;;
-      esac
-    done < <(policy_reader_get_list protected_writes 2>/dev/null)
-  fi
-  return 1
+  _shim_rules_match protected_writes "$cli_missing_file_path"
 }
 
 # shellcheck source=_lib/shim-runtime.sh

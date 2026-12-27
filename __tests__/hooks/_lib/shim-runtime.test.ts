@@ -1114,6 +1114,30 @@ if shim_global_tier_vetoed; then echo VETOED; else echo ALLOWED; fi
   });
 });
 
+describe('hooks/_lib/shim-runtime.sh — global CLI opt-out of every project', () => {
+  it.skipIf(!bashExists()).each([
+    ['/inner', 'VETOED'],
+    ['/outer', 'VETOED'],
+    ['/other', 'ALLOWED'],
+  ])('allow_global_cli: false in %s → %s', (optedOut, expected) => {
+    const r = runLibFn(`
+stub() {
+  local v=true
+  [ "$REA_ROOT" != ${optedOut} ] || v=false
+  case "$3" in
+    runtime) printf '{"allow_global_cli":%s}' "$v" ;;
+    *) printf '%s' "$v" ;;
+  esac
+}
+REA_ARGV=(stub)
+REA_ROOT=/inner
+_SHIM_POLICY_ROOTS=(/inner /outer)
+if _shim_any_root_vetoes_global; then echo VETOED; else echo ALLOWED; fi
+`);
+    expect(r.stdout.trim()).toBe(expected);
+  });
+});
+
 describe('hooks/_lib/shim-runtime.sh — shim line-budget assertion', () => {
   // 0.38.0 charter: every shim should be ≤120 LOC post-extraction.
   // local-review-gate is the documented exception (hot-path subtree

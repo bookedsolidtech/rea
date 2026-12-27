@@ -2,6 +2,7 @@
 name: rea-code-review
 description: "Fresh-eyes review of an implementation against its SPEC and against house standards, in a clean context — the reviewer did not write the work. Two axes: spec-conformance and standards-conformance. Prose-aware (books and documents are first-class). Produces a diagnosis for the review queue; never auto-fixes past a gate."
 argument-hint: "<ticket id or diff target>"
+context: fork
 allowed-tools:
   - Bash(rea tasks:*)
 ---
@@ -12,9 +13,9 @@ allowed-tools:
 
 ## The two axes
 
-Every review runs against **two axes**, both anchored in the spec, not in taste:
+Every review runs against **two axes**, both anchored in the spec (or the ticket, when it has none), not in taste:
 
-1. **Spec-conformance** — does the implementation do what the spec said? Right scope, locked decisions honored, done-definition met, nothing out-of-scope smuggled in? Load the ticket's `--spec` and read the diff against it.
+1. **Spec-conformance** — does the implementation do what the spec said? Right scope, locked decisions honored, done-definition met, nothing out-of-scope smuggled in? Load the ticket's `--spec` and read the diff against it. A trivial ticket may have no spec: then its subject and done-definition are the baseline.
 2. **Standards-conformance** — does it obey the house rules? The standards axis is the constraints/standards section of the spec plus the repo's standing conventions (for code: type-safety, security, accessibility, performance; for prose: the house editorial rules).
 
 Report findings on both axes. A finding names what, where, severity, and the spec or standard it violates.
@@ -30,11 +31,11 @@ The mechanics are identical; only the standards file differs.
 
 ## Diagnosis, not auto-fix
 
-`rea-code-review` **produces a diagnosis for review** — it does not regenerate or auto-fix past a gate. This honors the review-gate-before-regen law: the review is input to a human (or to a follow-up `rea-implement` ticket), never an autonomous rewrite that slips a gate. Output structured findings and a verdict (pass / concerns / blocking). If findings warrant rework, they become the basis for a new ticket, not an in-place silent rewrite.
+`rea-code-review` **produces a diagnosis for review** — it does not regenerate or auto-fix past a gate. This honors the review-gate-before-regen law: the review is input to a human (or to the next `rea-implement` run), never an autonomous rewrite that slips a gate. Output structured findings and a verdict (pass / concerns / blocking). If findings warrant rework, the ticket stays open for `rea-implement` to rework, never an in-place silent rewrite.
 
 ## Evidence and the tracker
 
-A completed review is itself verification evidence. When the review is the artifact that proves a ticket is done, record it before closing — evidence before complete, always:
+A completed review is itself verification evidence. When the review is the artifact that proves a ticket is done, record it. On a **pass**, and only then, close the ticket — evidence before complete, always:
 
 ```bash
 rea tasks evidence T-0004 --add artifacts/T-0004/review.md
@@ -50,5 +51,5 @@ rea tasks complete T-0004
 
 ## Handoff
 
-- **Pass** → the ticket's work is ready to proceed to its next gate (e.g. the push/review gate) with the review recorded as evidence.
-- **Concerns / blocking** → open a follow-up ticket via `rea-to-tickets`/`rea tasks` describing the rework; `rea-implement` picks it up in a fresh context. The loop closes cleanly without ever bypassing a gate.
+- **Pass** → the ticket is closed and its work is ready to proceed to its next gate (e.g. the push/review gate) with the review recorded as evidence.
+- **Concerns / blocking** → record the review as evidence and leave the ticket open, so that tickets blocked by it stay blocked. `rea-implement` picks the same ticket up again in a fresh context and works through the findings. The loop closes cleanly without ever bypassing a gate.

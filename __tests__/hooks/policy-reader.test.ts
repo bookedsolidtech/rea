@@ -343,20 +343,70 @@ echo "mode=[$v]"
       expect(r.stdout).toContain('mode=[]');
     });
 
-    it.skipIf(SKIP)(
-      'CANNOT read flow-form lists (documented limitation; Tier 2 is the fix)',
-      () => {
-        projectDir = makeTmpProject(FLOW_POLICY);
-        const r = runReader({
-          projectDir,
-          reaArgv: [],
-          forceTier: 'awk',
-          script: `policy_reader_get_list blocked_paths`,
-        });
-        expect(r.status).toBe(0);
-        expect(r.stdout.trim()).toBe('');
-      },
-    );
+    it.skipIf(SKIP).each<[string, string, string]>([
+      ['a list in brackets', 'blocked_paths: [.env, "a, b"] # t\nz: [no]\n', '.env\na, b\n'],
+      ['over several lines', 'blocked_paths: [\n  .env, # c\n  b/,\n]\nz:\n  - no\n', '.env\nb/\n'],
+      ['an empty list', 'blocked_paths: []\nz:\n  - no\n', ''],
+      ['a key of another map', 'x:\n  blocked_paths:\n    - no\n', ''],
+      ['comments and quotes', 'blocked_paths: # c\n\n- "a#b"\n- c # d\nz:\n  - no\n', 'a#b\nc\n'],
+    ])('reads %s', (_label, policy, expected) => {
+      projectDir = makeTmpProject(policy);
+      const script = 'policy_reader_get_list blocked_paths';
+      const r = runReader({ projectDir, reaArgv: [], forceTier: 'awk', script });
+      expect(r.stdout).toBe(expected);
+    });
+
+    it.skipIf(SKIP).each([
+      'a: { b: ["npx t", u v], c: 1 }\nz: { b: [no] }\n',
+      'a: { c: 1, "b": [npx t, u v] } # x\n',
+      'a: {\n  c: { d: 1 }, # x\n  b: [\n    npx t,\n    u v ]\n}\nz:\n  b: [no]\n',
+      'a:\n  b: [npx t, u v]\n',
+      'a:\n  b:\n    [npx t, u v]\nz: [no]\n',
+      'a:\n  {b: [npx t, u v]}\nz: [no]\n',
+      'a: &x {b: !!seq [npx t, u v]}\n',
+      'a: &x\n  b: &y\n    - npx t\n    - u v\n',
+      'a: { x: { b: [no] }, y: [{ b: [no] }], z: "b: [no]", b: [npx t, u v] }\n',
+      'a: { c: "x # } y", b: ["npx t", \'u v\'] }\n',
+    ])('reads a nested list in braces: %j', (policy) => {
+      projectDir = makeTmpProject(policy);
+      const script = 'policy_reader_get_list a.b';
+      const r = runReader({ projectDir, reaArgv: [], forceTier: 'awk', script });
+      expect(r.stdout).toBe('npx t\nu v\n');
+    });
+
+    it.skipIf(SKIP)('keeps quoted marks in a list in braces', () => {
+      projectDir = makeTmpProject('a: {b: ["echo # } m", "python3 d.py"]}\n');
+      const script = 'policy_reader_get_list a.b';
+      const r = runReader({ projectDir, reaArgv: [], forceTier: 'awk', script });
+      expect(r.stdout).toBe('echo # } m\npython3 d.py\n');
+    });
+
+    it.skipIf(SKIP).each([
+      'l: ["a\\"]b", \'c\'\'d, e\', f]\n',
+      'l:\n  - "a\\"]b"\n  - \'c\'\'d, e\'\n  - f\n',
+      'l:\n  - "a\\"]b" # x\n  - "c\'d, e"\n  - f\n',
+    ])('reads escaped quotes: %j', (policy) => {
+      projectDir = makeTmpProject(policy);
+      const script = 'policy_reader_get_list l';
+      const r = runReader({ projectDir, reaArgv: [], forceTier: 'awk', script });
+      expect(r.stdout).toBe('a"]b\nc\'d, e\nf\n');
+    });
+
+    it.skipIf(SKIP)('reads escaped quotes in braces', () => {
+      projectDir = makeTmpProject('a: {c: \'x\'\'}\', b: ["y\\"]}", z]}\n');
+      const script = 'policy_reader_get_list a.b';
+      const r = runReader({ projectDir, reaArgv: [], forceTier: 'awk', script });
+      expect(r.stdout).toBe('y"]}\nz\n');
+    });
+
+    it.skipIf(SKIP)('reads a nested list, and only the one at that key', () => {
+      projectDir = makeTmpProject(
+        'x:\n  a:\n    b:\n      - no\na:\n  c:\n    b:\n      - no\n  b:\n  - "npx t"\n  - u v\n  d: 1\n',
+      );
+      const script = 'policy_reader_get_list a.b';
+      const r = runReader({ projectDir, reaArgv: [], forceTier: 'awk', script });
+      expect(r.stdout).toBe('npx t\nu v\n');
+    });
 
     it.skipIf(SKIP)(
       'subtree mode returns exit 1 on Tier 3 (awk cannot produce JSON)',

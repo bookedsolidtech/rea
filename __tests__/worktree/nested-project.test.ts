@@ -42,6 +42,10 @@ function installCli(dir: string, tag: string): void {
   const pkg = path.join(dir, 'node_modules', '@bookedsolid', 'rea');
   fs.mkdirSync(path.join(pkg, 'dist', 'cli'), { recursive: true });
   fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"@bookedsolid/rea"}');
+  // As in a build from 0.54.4 or later; without it the install counts as too old.
+  const gate = path.join(pkg, 'dist', 'hooks', 'dangerous-bash-interceptor');
+  fs.mkdirSync(gate, { recursive: true });
+  fs.writeFileSync(path.join(gate, 'index.js'), "import '../_lib/nested-rules.js';");
   fs.writeFileSync(
     path.join(pkg, 'dist', 'cli', 'index.js'),
     `const fs = require('fs');
