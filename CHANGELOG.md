@@ -1,5 +1,13 @@
 # @bookedsolid/rea
 
+## 0.54.10
+
+### Patch Changes
+
+- 0562c35: Codex reviews default to `gpt-6-sol` instead of `gpt-6-astra`.
+  - Projects without `review.codex_model` in `.rea/policy.yaml` now review with `gpt-6-sol`, then fall back to `gpt-5.5` and `gpt-5.4`. Astra is no longer a default or a fallback. A model set in the policy is used as before.
+  - The `rea-orchestrator` agent and the docs no longer suggest running `codex` directly. Without a model, that uses the default in `~/.codex/config.toml`.
+
 ## 0.54.9
 
 ### Patch Changes
@@ -4357,13 +4365,13 @@ codex-review --also-set-cache`) on every push, produced a 1,250-line bash
 
   This release replaces the entire stack with a stateless gate:
 
-                                                                                                                                              git push
-                                                                                                                                                → .husky/pre-push → rea hook push-gate
-                                                                                                                                                → codex exec review --base <ref> --json
-                                                                                                                                                → parse verdict from streamed findings
-                                                                                                                                                → block on [P1] (blocking) or [P2] when concerns_blocks=true
-                                                                                                                                                → write .rea/last-review.json + audit record
-                                                                                                                                                → exit 0 / 1 (HALT) / 2 (blocked)
+                                                                                                                                                git push
+                                                                                                                                                  → .husky/pre-push → rea hook push-gate
+                                                                                                                                                  → codex exec review --base <ref> --json
+                                                                                                                                                  → parse verdict from streamed findings
+                                                                                                                                                  → block on [P1] (blocking) or [P2] when concerns_blocks=true
+                                                                                                                                                  → write .rea/last-review.json + audit record
+                                                                                                                                                  → exit 0 / 1 (HALT) / 2 (blocked)
 
   Codex is run fresh on every push. No cache. No SHA matching. No receipt
   consultation. When the gate blocks, Claude reads stderr + the
