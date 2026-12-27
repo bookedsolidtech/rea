@@ -1,5 +1,19 @@
 # @bookedsolid/rea
 
+## 0.54.5
+
+### Patch Changes
+
+- 6c9b53c: [security] A `HALT` or a rule counts only within its own repository.
+
+  Since 0.54.4, a call made from a directory in a different repository than the session's project was also refused by that repository's `HALT`. As before 0.54.4, only the session's repository decides. Its nested projects and worktrees still count.
+
+  `rea hook scan-bash`, called directly, now also applies the path rules of a plain subfolder with its own policy, like the hooks do.
+
+- 6c9b53c: [security] With the G2 gate enforced and no rea CLI, shell commands such as `cat` and `ls` are refused again.
+
+  0.54.3 let a few read-only commands through in that state, by name. A shell function or alias can have the same name and do something else, and a hook cannot see it. Only the install that restores the CLI is let through now. Projects that do not enforce `artifact_gates.g2_verify`, or whose CLI runs, are not affected.
+
 ## 0.54.4
 
 ### Patch Changes
@@ -4286,13 +4300,13 @@ codex-review --also-set-cache`) on every push, produced a 1,250-line bash
 
   This release replaces the entire stack with a stateless gate:
 
-                                                                                                                                    git push
-                                                                                                                                      → .husky/pre-push → rea hook push-gate
-                                                                                                                                      → codex exec review --base <ref> --json
-                                                                                                                                      → parse verdict from streamed findings
-                                                                                                                                      → block on [P1] (blocking) or [P2] when concerns_blocks=true
-                                                                                                                                      → write .rea/last-review.json + audit record
-                                                                                                                                      → exit 0 / 1 (HALT) / 2 (blocked)
+                                                                                                                                      git push
+                                                                                                                                        → .husky/pre-push → rea hook push-gate
+                                                                                                                                        → codex exec review --base <ref> --json
+                                                                                                                                        → parse verdict from streamed findings
+                                                                                                                                        → block on [P1] (blocking) or [P2] when concerns_blocks=true
+                                                                                                                                        → write .rea/last-review.json + audit record
+                                                                                                                                        → exit 0 / 1 (HALT) / 2 (blocked)
 
   Codex is run fresh on every push. No cache. No SHA matching. No receipt
   consultation. When the gate blocks, Claude reads stderr + the
