@@ -192,26 +192,40 @@ _shim_apply_defaults() {
 # When neither tier resolves, REA_ARGV stays empty and RESOLVED_CLI_PATH
 # stays empty.
 # -----------------------------------------------------------------------------
+# False when rea build $1 (a dist folder) is from before 0.54.4 and more than one
+# project's rules apply: it reads one policy and would skip the others. Such a
+# build counts as missing. Reads the code of the gate itself: building an older
+# version leaves files of a newer one in place.
+_shim_cli_knows_nested() {
+  case "${SHIM_NAME:-}" in
+    settings-protection | blocked-paths-enforcer | verify-gate | attribution-advisory) ;;
+    blocked-paths-bash-gate | protected-paths-bash-gate | verify-gate-bash-gate) ;;
+    dangerous-bash-interceptor) ;;
+    *) return 0 ;;
+  esac
+  [ "${#_SHIM_POLICY_ROOTS[@]}" -gt 1 ] || return 0
+  grep -q nested-rules "$1/hooks/$SHIM_NAME/index.js" 2>/dev/null && return 0
+  _SHIM_OLD_CLI="$1"
+  return 1
+}
+
 _shim_try_cli_root() {
   # Attempt the 2-tier in-project resolution against one root. Sets
   # REA_ARGV / RESOLVED_CLI_PATH / CLI_RESOLVE_ROOT on success.
-  local _r="$1"
-  if [ -f "$_r/node_modules/@bookedsolid/rea/dist/cli/index.js" ]; then
-    REA_ARGV=(node "$_r/node_modules/@bookedsolid/rea/dist/cli/index.js")
-    RESOLVED_CLI_PATH="$_r/node_modules/@bookedsolid/rea/dist/cli/index.js"
+  local _r="$1" _dist
+  for _dist in "$_r/node_modules/@bookedsolid/rea/dist" "$_r/dist"; do
+    [ -f "$_dist/cli/index.js" ] && _shim_cli_knows_nested "$_dist" || continue
+    REA_ARGV=(node "$_dist/cli/index.js")
+    RESOLVED_CLI_PATH="$_dist/cli/index.js"
     CLI_RESOLVE_ROOT="$_r"
     return 0
-  elif [ -f "$_r/dist/cli/index.js" ]; then
-    REA_ARGV=(node "$_r/dist/cli/index.js")
-    RESOLVED_CLI_PATH="$_r/dist/cli/index.js"
-    CLI_RESOLVE_ROOT="$_r"
-    return 0
-  fi
+  done
   return 1
 }
 
 shim_resolve_cli() {
   _SHIM_CLI_FROM_SESSION=0
+  _SHIM_OLD_CLI=""
   REA_ARGV=()
   RESOLVED_CLI_PATH=""
   CLI_RESOLVE_ROOT="$proj"
@@ -695,6 +709,11 @@ shim_global_tier_vetoed() {
 # Standardized banners — keep stderr templates identical across shims.
 # -----------------------------------------------------------------------------
 shim_emit_cli_missing_banner() {
+  if [ -n "${_SHIM_OLD_CLI:-}" ]; then
+    printf 'rea: %s cannot run — the rea install in %s is too old for nested projects. Update it to 0.54.4 or later.\n' \
+      "$SHIM_NAME" "$_SHIM_OLD_CLI" >&2
+    return 0
+  fi
   printf 'rea: %s cannot run — the rea CLI is not built.\n' "$SHIM_NAME" >&2
   printf 'Run `pnpm install && pnpm build` (or `npm install` for a consumer install) to restore %s.\n' "$SHIM_REFUSAL_NOUN" >&2
   printf 'This shim fails closed because the pre-port bash body enforced %s refusal without a CLI.\n' "$SHIM_NAME" >&2
@@ -863,7 +882,7 @@ _shim_gate_mode() {
     # An unterminated flow map is an unparseable policy: if it names this gate,
     # bias fail-closed.
     END { if (best==2 || (d>0 && seen)) print "enforce"; else if (best==1) print "shadow" }
-  ' "$_pol" 2>/dev/null)
+  ' "$_pol" 2>/dev/null) || { printf 'enforce'; return 0; }
   case "$_m" in
     enforce) printf 'enforce' ;;
     shadow) printf 'shadow' ;;
@@ -1144,25 +1163,32 @@ _shim_other_repo() {
 # nested-rules.ts.
 _shim_set_policy_roots() {
   _SHIM_POLICY_ROOTS=("$REA_ROOT")
-  local start dir top near found inside repo
+  local start dir top near above inside repo
   for start in "${_payload_cwd:-}" . "$REA_ROOT"; do
     [ -n "$start" ] || continue
     dir=$(cd "$start" 2>/dev/null && pwd -P) || continue
-    found=() top="" near="" inside=""
+    above=() top="" near="" inside=""
     while [ -n "$dir" ]; do
       if rea_is_project_root "$dir"; then
         near=${near:-$dir}
         if [ "$dir" -ef "$REA_ROOT" ]; then
           inside=1
         else
+          # `top` is that of the nearest project, so the one of REA_ROOT when the
+          # call is in it. `$dir` may be above it, in a parent repository. The
+          # walk then never meets `top`, and `above` is emptied after the loop.
           [ -n "$top" ] || top=$(git -C "$near" rev-parse --show-toplevel 2>/dev/null) \
             || top=/
-          found+=("$dir")
+          above+=("$dir")
         fi
       fi
       [ -z "$top" ] || ! [ "$dir" -ef "$top" ] || break
       dir=${dir%/*}
     done
+    # A walk that reached / without meeting the repository top started at that
+    # top or above it. This is how a parent repository is left out when REA_ROOT
+    # is itself a repository top: what the walk found above it is dropped here.
+    [ -n "$dir" ] || [ "$top" = / ] || above=()
     if [ -n "$dir" ] || [ "$top" = / ]; then
       repo=$top
       [ "$top" != / ] || repo=$(_shim_repo_top "$near")
@@ -1170,12 +1196,26 @@ _shim_set_policy_roots() {
          && _shim_other_repo "$repo" "$REA_ROOT" "$inside"; then
         continue
       fi
-      _SHIM_POLICY_ROOTS+=("${found[@]}")
+      _SHIM_POLICY_ROOTS+=("${above[@]}")
       return 0
     fi
-    # In a project with no other around it.
-    [ -z "$near" ] || [ -n "$top" ] || return 0
+    # In a project with no other around it, or in REA_ROOT with only a parent
+    # repository around it: settled, so the other folders are not asked.
+    if [ -n "$near" ]; then
+      [ -n "$top" ] && ! [ "$near" -ef "$REA_ROOT" ] || return 0
+    fi
   done
+}
+
+# True when any of those projects opts out of the global CLI.
+_shim_any_root_vetoes_global() {
+  local root
+  for root in "${_SHIM_POLICY_ROOTS[@]:-$REA_ROOT}"; do
+    if (export REA_ROOT="$root"; shim_global_tier_vetoed); then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Refuse while any of those projects is frozen. check_halt and the handoff have
@@ -1188,6 +1228,79 @@ _shim_check_policy_roots_halt() {
       "$(head -c 1024 "$root/.rea/HALT" 2>/dev/null || echo 'Reason unknown')" >&2
     exit 2
   done
+}
+
+# Print $1, a file path seen from folder $2, with the links in it resolved. The
+# part that does not exist yet is kept as written.
+_shim_real_path() {
+  local file=$1 dir rest link hops=0
+  case "$file" in /*) ;; *) file=$2/$file ;; esac
+  # Links can lead to links. The system itself gives up after 32 or 40 of them.
+  while [ "$hops" -lt 40 ] && link=$(readlink "$file" 2>/dev/null) && [ -n "$link" ]; do
+    case "$link" in /*) file=$link ;; *) file=${file%/*}/$link ;; esac
+    hops=$((hops + 1))
+  done
+  dir=${file%/*} rest=${file##*/}
+  while [ -n "$dir" ] && ! [ -d "$dir" ]; do
+    rest=${dir##*/}/$rest
+    dir=${dir%/*}
+  done
+  dir=$(cd "${dir:-/}" 2>/dev/null && pwd -P) || return 0
+  printf '%s/%s' "${dir%/}" "$rest"
+}
+
+# For use without a CLI: true when $2, a file path or a shell command, may name an
+# entry of policy list $1 in any of those projects. An entry matches when each of
+# its parts, split at `/`, `*`, `?` and spaces, is in the text or in the folder the call runs
+# in. A file path also counts as the path it leads to through links. Like the CLI it ignores case, and `pnpm run x` or `npx x` in the list means x
+# with any runner. It refuses too much rather than too little.
+_shim_rules_match() {
+  local root here text where entry part missing real="" IFS
+  # shellcheck source=policy-reader.sh
+  source "$(dirname "$0")/_lib/policy-reader.sh"
+  here=$(cd "${_payload_cwd:-.}" 2>/dev/null && pwd -P) || here=$(pwd -P)
+  case "$SHIM_NAME" in
+    *-bash-gate | dangerous-bash-interceptor) ;;
+    *) real=$(_shim_real_path "$2" "$here") ;;
+  esac
+  for root in "${_SHIM_POLICY_ROOTS[@]:-$REA_ROOT}"; do
+    where=$(_rea_canon_dir "$root")
+    text=$2
+    case "$SHIM_NAME:$text" in
+      # Its list holds commands, not paths.
+      dangerous-bash-interceptor:*) ;;
+      # A command, or a relative file path: the folder it runs in counts too.
+      *-bash-gate:* | *:[!/]*)
+        case "$here" in "$where"/*) text="${here#"$where"/}/ $text" ;; esac
+        ;;
+      # An absolute file path.
+      *) text=${text#"$where"/} ;;
+    esac
+    case "$real" in "$where"/*) text="$text ${real#"$where"/}" ;; esac
+    text=$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')
+    while IFS= read -r entry; do
+      [ -n "$entry" ] || continue
+      missing=0
+      # Each wildcard becomes a `/`, so `foo*bar` is the parts foo and bar.
+      # Unquoted to split it; set -f covers `[`. A here-string would need a writable temporary folder.
+      IFS='/ '
+      set -f
+      for part in ${entry//[*?]//}; do
+        case "$part" in '' | . | ..) continue ;; esac
+        case "$text" in *"$part"*) ;; *) missing=1; break ;; esac
+      done
+      set +f
+      IFS=$' \t\n'
+      [ "$missing" -eq 1 ] || return 0
+    done < <(
+      export REA_ROOT="$root"
+      _REA_POLICY_FULL_JSON="" _REA_POLICY_LOADED=0 _REA_POLICY_LOADED_TIER=""
+      _REA_POLICY_KV_KEYS=() _REA_POLICY_KV_VALS=()
+      policy_reader_get_list "$1" 2>/dev/null | tr '[:upper:]' '[:lower:]' \
+        | sed -E 's/^(npx|bunx|node +--run|(pnpm|npm|yarn|bun)( +(run|run-script|exec|dlx|x))?) +//; s#^(\./)?node_modules/\.bin/##'
+    )
+  done
+  return 1
 }
 
 # Print a policy value from each of those projects except REA_ROOT, one per
@@ -1406,6 +1519,11 @@ _shim_run_checks() {
   # live registry gate ran first.
   if [ "${#REA_ARGV[@]}" -eq 0 ]; then
     shim_resolve_cli_global
+    if [ "$TRUST_TIER" = "global" ] \
+       && ! _shim_cli_knows_nested "${RESOLVED_CLI_PATH%/cli/index.js}"; then
+      REA_ARGV=()
+      TRUST_TIER="project"
+    fi
   fi
 
   # 4-global-veto (0.50.0 Phase 2b). OPTIONAL in-project veto over the global
@@ -1433,7 +1551,7 @@ _shim_run_checks() {
   # project byte-identical to an un-blessed / no-CLI project (harmless
   # payload → exit 0 silent; relevant payload on a blocking shim →
   # cli-missing banner + exit 2).
-  if [ "$TRUST_TIER" = "global" ] && shim_global_tier_vetoed; then
+  if [ "$TRUST_TIER" = "global" ] && _shim_any_root_vetoes_global; then
     REA_ARGV=()
     TRUST_TIER="project"
   fi
@@ -1913,7 +2031,9 @@ _shim_run_checks() {
     local probe_out probe_status
     probe_out=$("${REA_ARGV[@]}" hook "$SHIM_NAME" --help 2>&1)
     probe_status=$?
-    if [ "$probe_status" -ne 0 ] || ! printf '%s' "$probe_out" | grep -q -e "$SHIM_NAME"; then
+    # No `printf | grep -q`: grep may stop reading early, and with pipefail the
+    # closed pipe would then count as "not found".
+    if [ "$probe_status" -ne 0 ] || [[ $probe_out != *"$SHIM_NAME"* ]]; then
       # round-53/54: a FAIL-OPEN shim guarding a policy gate resolves the gate
       # MODE when the resolved CLI is too old to implement this shim's
       # subcommand. enforce → CONFIG-ERROR + exit 2; shadow → WARN + exit 0;

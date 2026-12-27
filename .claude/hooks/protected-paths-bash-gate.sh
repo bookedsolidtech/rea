@@ -40,7 +40,7 @@ shim_cli_missing_relevant() {
       (.tool_input.command // "") | tostring
     ' 2>/dev/null || true)
   else
-    cli_missing_cmd="$INPUT"
+    cli_missing_cmd=$(_shim_payload_string tool_input.command) || cli_missing_cmd="$INPUT"
   fi
   if [ -z "$cli_missing_cmd" ]; then
     return 1
@@ -67,25 +67,8 @@ shim_cli_missing_relevant() {
     *".rea.lock"*) matched_protected=1 ;;
     *".claude\\"*|*".husky\\"*|*".rea\\"*) matched_protected=1 ;;
   esac
-  # 0.37.0: route protected_writes reads through the unified
-  # policy-reader (Tier 1 CLI → Tier 2 python3 → Tier 3 awk
-  # block-form).
-  local policy_file="${REA_ROOT}/.rea/policy.yaml"
-  if [ "$matched_protected" -eq 0 ] && [ -f "$policy_file" ]; then
-    # shellcheck source=_lib/policy-reader.sh
-    source "$(dirname "$0")/_lib/policy-reader.sh"
-    local entry base
-    while IFS= read -r entry; do
-      [ -z "$entry" ] && continue
-      base="$entry"
-      case "$base" in
-        */) base="${base%/}" ;;
-      esac
-      [ -z "$base" ] && continue
-      case "$cli_missing_cmd" in
-        *"$base"*) matched_protected=1; break ;;
-      esac
-    done < <(policy_reader_get_list protected_writes 2>/dev/null)
+  if [ "$matched_protected" -eq 0 ]; then
+    _shim_rules_match protected_writes "$cli_missing_cmd" && matched_protected=1
   fi
 
   # shellcheck source=_lib/bootstrap-allowlist.sh

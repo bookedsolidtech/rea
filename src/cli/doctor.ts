@@ -1907,12 +1907,13 @@ export function checkOpenRouterAvailability(
  *
  *   Tier 1: `rea hook policy-get --json` — canonical TS loader.
  *   Tier 2: `python3` + stdlib `yaml` (PyYAML).
- *   Tier 3: `awk` block-form parser (last resort, block-form ONLY).
+ *   Tier 3: `awk` parser (last resort): lists in either form, other
+ *           settings in block form only.
  *   Tier 4: fail-closed sentinel.
  *
  * The Tier 1/2 path handles BOTH block-form and flow-form YAML
- * (`local_review: { mode: off }`). Tier 3 only handles block-form, so
- * a consumer with flow-form policy AND no reachable CLI AND no python3
+ * (`local_review: { mode: off }`). Tier 3 reads a setting inside `{ }`
+ * only when it is a list, so a consumer with flow-form policy AND no reachable CLI AND no python3
  * silently no-ops on every shim fallback path — exactly the split-brain
  * 0.37.0 set out to fix. The risk persists if the consumer's box lacks
  * the upper tiers; operators currently have no way to see which tier
@@ -2410,7 +2411,7 @@ export function checkPolicyReaderTier1(
  * Three states:
  *   - python3 present + PyYAML importable → `pass`.
  *   - python3 present, PyYAML missing → `warn` (the loader will fall
- *     through to Tier 3, which only handles block-form).
+ *     through to Tier 3, which reads flow-form lists only).
  *   - python3 absent → `warn` (same Tier 3 fall-through).
  *
  * Never `fail` — Tier 3 is still a valid floor for block-form policy.
@@ -2429,8 +2430,8 @@ export function checkPolicyReaderTier2(
       label,
       status: 'warn',
       detail:
-        'python3 not on PATH — Tier 2 unavailable. Shims fall through to Tier 3 (awk, ' +
-        'block-form only). Flow-form policy (e.g. `local_review: { mode: off }`) silently ' +
+        'python3 not on PATH — Tier 2 unavailable. Shims fall through to Tier 3 (awk). ' +
+        'A flow-form setting other than a list (e.g. `local_review: { mode: off }`) silently ' +
         'no-ops when the rea CLI is also unreachable. Install python3 to close this gap.',
     };
   }
@@ -2440,7 +2441,7 @@ export function checkPolicyReaderTier2(
       status: 'warn',
       detail:
         `python3 found at ${py} but \`import yaml\` failed — PyYAML missing. ` +
-        'Shims fall through to Tier 3 (awk, block-form only). Flow-form policy silently ' +
+        'Shims fall through to Tier 3 (awk). A flow-form setting other than a list silently ' +
         'no-ops when the rea CLI is also unreachable. Install: `pip3 install pyyaml`.',
     };
   }
@@ -2655,10 +2656,10 @@ export function checkPolicyReaderJq(probes?: PolicyReaderProbes): CheckResult {
  *     jq nor python3 on PATH. Flow-form SCALARS parse correctly via
  *     the CLI's JSON output, but `policy_reader_get_list` cannot
  *     iterate the resulting JSON array — it falls through to Tier 3
- *     awk, which silently misses flow-form arrays like
- *     `blocked_paths: [.env, ...]`. Codex round-1 P2 (2026-05-16).
+ *     awk, which reads the usual list forms but is not a full YAML
+ *     parser. Codex round-1 P2 (2026-05-16).
  *   - `warn` (Tier-3-only) — Only Tier 3 (awk) reachable. Block-form
- *     policy works; flow-form scalars AND arrays both silently no-op
+ *     policy and flow-form lists work; other flow-form settings no-op
  *     on every shim fallback.
  *   - `fail` — No tiers reachable. Shims fail closed on every policy
  *     lookup. (Practically requires losing awk too — see Tier 3.)
@@ -2689,7 +2690,7 @@ export function checkPolicyReaderTierSummary(
   // case where `python3` resolves but the interpreter cannot start —
   // PATH-only would falsely declare the list walker "usable" on a
   // box where the shim's python3 branch will fall through to Tier 3
-  // and silently miss flow-form arrays.
+  // and its simpler list reader.
   const listWalker = jq !== null || p.python3ListWalkerReachable(baseDir);
 
   const reachable: string[] = [];
@@ -2700,7 +2701,7 @@ export function checkPolicyReaderTierSummary(
   if (tier1 || tier2) {
     if (!listWalker) {
       // Tier 1 + no working list walker. flow-form scalars work;
-      // flow-form arrays silently no-op via Tier 3 fallthrough.
+      // lists are read by Tier 3, which is not a full YAML parser.
       // (Tier 2 path is unreachable here because Tier 2 requires
       // python3 itself reachable.)
       //
@@ -2735,7 +2736,7 @@ export function checkPolicyReaderTierSummary(
           `${reachable.join(', ')} reachable — flow-form scalars parse via Tier 1 CLI, ` +
           `BUT ${pythonState} so \`policy_reader_get_list\` cannot iterate ` +
           'the resulting JSON arrays. Flow-form list policy (e.g. `blocked_paths: [.env, ...]`) ' +
-          `silently falls through to Tier 3 awk and misses inline arrays. ${remediation}`,
+          `falls through to Tier 3 awk, which reads only the usual list forms. ${remediation}`,
       };
     }
     return {
@@ -2749,8 +2750,8 @@ export function checkPolicyReaderTierSummary(
       label,
       status: 'warn',
       detail:
-        'only Tier 3 (awk, block-form ONLY) reachable — flow-form policy ' +
-        '(e.g. `local_review: { mode: off }`, `blocked_paths: [.env, ...]`) silently ' +
+        'only Tier 3 (awk) reachable — lists are read in either form, but any other ' +
+        'flow-form setting (e.g. `local_review: { mode: off }`) silently ' +
         'no-ops on every shim fallback path. Restore Tier 1 (rea CLI dist) or Tier 2 ' +
         '(python3 + PyYAML) to close the gap.',
     };

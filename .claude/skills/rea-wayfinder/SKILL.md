@@ -30,7 +30,7 @@ rea tasks add --subject "DECISION: <the fork>"
 rea tasks add --subject "IMPL: <the unit>" --requires-spec --blocked-by T-0001
 ```
 
-Use `--blocked-by` to encode the dependency edges: an implementation-ticket is blocked by the decisions it waits on. Use `rea tasks list` to see the frontier at any time.
+Use `--blocked-by` to encode the dependency edges: an implementation-ticket is blocked by the decisions it waits on. Close a decision-ticket like any other: write the decision down in a file, record it with `rea tasks evidence <id> --add <path>`, then `rea tasks complete <id>`. Use `rea tasks list --json` to see the frontier at any time; the plain list does not show `blocked_by`.
 
 ## Fanning out research
 
@@ -51,7 +51,7 @@ When you spot work you cannot tackle right now — an adjacent decision, a follo
 
 You are done when every decision-ticket is resolved and the implementation-tickets form a coherent, dependency-ordered set. Then:
 
-- **Normal work** → `rea-to-spec` compresses the resolved map into one durable spec, then `rea-to-tickets` finalizes the sliced units.
+- **Normal work** → `rea-to-spec` compresses the resolved map into one durable spec, then `rea-to-tickets` finalizes the sliced units. The implementation-tickets on the map have no spec yet; `rea-to-tickets` sets it on each of them.
 - **Policy-gated / HITL / governance work** → the spine **halts at the spec** for human ratification. Do not auto-advance into implement.
 
 ## Boundaries (skills orchestrate, hooks gate)

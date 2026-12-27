@@ -175,7 +175,7 @@ walker design and consumer migration notes.
 **Four-tier policy reader.** The shim infrastructure honors a
 four-tier ladder when loading policy (`hooks/_lib/policy-reader.sh`):
 Tier 1 is `rea hook policy-get` (the dist CLI), Tier 2 is
-`python3 + PyYAML`, Tier 3 is `awk` (block-form only), and an
+`python3 + PyYAML`, Tier 3 is `awk` (block form, plus flow-form lists), and an
 optional `jq` accelerator for JSON walks. `rea doctor` probes every
 tier and surfaces which one(s) are reachable in the operator's
 environment — pre-0.39.0 a stale dist + missing PyYAML would
@@ -270,7 +270,7 @@ REA ships as a single npm package that delivers five runtime surfaces:
    shared helper that bash shims use to read `.rea/policy.yaml`.
    Tier 1 calls `rea hook policy-get` (full YAML semantics). Tier 2
    falls back to `python3 + PyYAML` when the CLI is unreachable.
-   Tier 3 falls back to `awk` for the block-form subset. `jq` is an
+   Tier 3 falls back to `awk` for block form and flow-form lists. `jq` is an
    optional JSON accelerator. Each tier downgrades silently to the
    next; `rea doctor` probes the ladder explicitly so operators see
    exactly which tier(s) work in their environment.
@@ -1030,7 +1030,7 @@ In non-git directories the commit-msg and pre-push checks are
 skipped cleanly. Audit hash-chain integrity is verified by `rea
 audit verify`, not by `rea doctor`. Each policy-reader tier is
 probed independently so silent flow-form no-ops (e.g. stale dist +
-missing PyYAML, with awk handling block-form only) surface at
+missing PyYAML, with awk missing flow-form scalars) surface at
 install time instead of at first hook fire.
 
 ### `rea audit rotate` / `rea audit verify` / `rea audit summary` / `rea audit specialists`

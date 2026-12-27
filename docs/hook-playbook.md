@@ -402,8 +402,8 @@ unreachable:
 1. **Tier 1**: `rea hook policy-get <key>` — full schema validation.
 2. **Tier 2**: `python3 -c '... yaml.safe_load ...'` — handles flow
    syntax, anchors, multi-doc.
-3. **Tier 3**: in-process awk — handles block-form scalars only, the
-   shape rea writes.
+3. **Tier 3**: in-process awk — handles block-form scalars, the
+   shape rea writes, and lists in block or flow form.
 4. **Tier 4**: fixed default — returns the schema default for the key.
 
 The key invariant: a shim whose policy says "disabled" exits 0

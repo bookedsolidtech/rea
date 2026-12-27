@@ -32,9 +32,9 @@
 #            Mirrors the pattern proven in `.husky/prepare-commit-msg`
 #            (0.30.0 attribution augmenter).
 #
-#   Tier 3 — awk block-form parser. Last-resort, no-dep fallback.
-#            Block-form ONLY (the same limitation as the pre-0.37.0
-#            per-shim parsers). Used when both Tier 1 and Tier 2 are
+#   Tier 3 — awk parser. Last-resort, no-dep fallback. Reads lists in
+#            block and flow form, scalars in block form ONLY (the same
+#            limitation as the pre-0.37.0 per-shim parsers). Used when both Tier 1 and Tier 2 are
 #            unavailable.
 #
 #   Tier 4 — fail. Function returns 1; stdout is empty. The shim
@@ -666,9 +666,7 @@ _pr_tier3_nested_scalar() {
   ' "$policy"
 }
 
-# Tier 3 list reader — block-form sequence under a top-level key.
-# Used for `blocked_paths`, `protected_writes`, etc. Inline-form arrays
-# would be missed; the caller should rely on Tier 1 or Tier 2 for those.
+# Tier 3 list reader, for `blocked_paths`, `protected_writes`, etc.
 _pr_tier3_get_list() {
   local key="$1"
   local policy
@@ -676,20 +674,98 @@ _pr_tier3_get_list() {
   if [ -z "$policy" ] || ! command -v awk >/dev/null 2>&1; then
     return 1
   fi
-  # Only top-level lists are supported by Tier 3 (the existing
-  # per-shim awk parsers were also top-level-only). Reject dotted keys.
-  case "$key" in
-    *.*) return 0 ;;
-  esac
+  # Reads a block list or a `[a, b]` list, also over several lines, at a
+  # top-level or dotted key. m = how many parts of the key are open, li = their
+  # indents, ci = the indent of their children. in_braces reads a parent in `{ }`:
+  # only a key directly in those braces counts.
   awk -v key="$key" '
-    /^[^[:space:]]/ { in_block=0 }
-    $0 ~ ("^" key ":[[:space:]]*$") { in_block=1; next }
-    in_block && /^[[:space:]]*-[[:space:]]/ {
-      val = $0
-      sub(/^[[:space:]]*-[[:space:]]*/, "", val)
-      sub(/[[:space:]]+#.*$/, "", val)
-      gsub(/^["'\'']|["'\'']$/, "", val)
-      print val
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function is_quote(c) { return c == "\042" || c == "\047" }
+    # True when an escaped character starts at i: `\x` in double quotes, two
+    # quotes in single ones.
+    function escaped(s, i, in_q,   c) {
+      c = substr(s, i, 1)
+      return (in_q == "\042" && c == "\134") || (in_q == "\047" && c == in_q && substr(s, i + 1, 1) == in_q)
+    }
+    function scalar(s,   c, i, out) {
+      s = trim(s); c = substr(s, 1, 1)
+      if (is_quote(c)) {
+        out = ""
+        for (i = 2; i <= length(s); i++) {
+          if (escaped(s, i, c)) i++
+          else if (substr(s, i, 1) == c) break
+          out = out substr(s, i, 1)
+        }
+        return out
+      }
+      if (c == "#") return ""
+      sub(/[ \t]+#.*$/, "", s)
+      return s
+    }
+    function put(s) { if (s != "") print s }
+    function flow(s,   i, c, before) {
+      before = " "
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q != "" && escaped(s, i, q)) { i++; tok = tok substr(s, i, 1) }
+        else if (q != "") { if (c == q) q = ""; else tok = tok c }
+        else if (is_quote(c) && trim(tok) == "") { q = c; tok = "" }
+        else if (c == "#" && before ~ /[ \t]/) break
+        else if (c == "," || c == "]") {
+          put(trim(tok)); tok = ""
+          if (c == "]") { in_flow = 0; return }
+        } else tok = tok c
+        before = c
+      }
+    }
+    function in_braces(s,   i, c, before) {
+      before = " "; s = s " "
+      for (i = 1; i <= length(s) && in_map; i++) {
+        c = substr(s, i, 1)
+        if (mq != "" && escaped(s, i, mq)) { i++; c = c substr(s, i, 1) }
+        else if (mq != "") { if (c == mq) mq = "" }
+        else if (is_quote(c) && before ~ /[ \t,:[{]/) mq = c
+        else if (c == "#" && before ~ /[ \t]/) break
+        else if (c == "{") { depth++; if (depth == 1) { before = c; continue } }
+        else if (c == "}") { depth--; if (depth == 0) in_map = 0 }
+        else if (c == "[") { brackets++; if (want && brackets == 1) { list = ""; before = c; continue } }
+        else if (c == "]") {
+          brackets--
+          if (want && brackets == 0) { tok = q = ""; flow(list "]"); in_map = 0 }
+        }
+        else if (depth == 1 && brackets == 0 && c == "," ) { name = ""; value = want = 0; before = c; continue }
+        else if (depth == 1 && brackets == 0 && c == ":" && !value) { value = 1; want = (scalar(name) == seg[n]) }
+        if (!value) name = name c
+        if (want) list = list c
+        before = c
+      }
+    }
+    # What follows `key:`, without an anchor or tag in front.
+    function value_of(s) { s = trim(s); sub(/^[&!][^ \t]*([ \t]+|$)/, "", s); return s }
+    function open_flow(s) { in_flow = 1; tok = q = ""; flow(substr(s, 2)) }
+    function open_braces(s) { mq = name = ""; depth = brackets = value = want = 0; in_map = 1; in_braces(s) }
+    BEGIN { n = split(key, seg, "."); m = 0 }
+    { sub(/\r$/, "") }
+    in_flow { flow($0); next }
+    in_map { in_braces($0); next }
+    /^[ \t]*(#.*)?$/ { next }
+    {
+      match($0, /^[ \t]*/); ind = RLENGTH; line = substr($0, ind + 1)
+      if (in_list && ind >= ki && line ~ /^-([ \t]|$)/) { items = 1; put(scalar(substr(line, 2))); next }
+      if (in_list && !items && ind > ki && line ~ /^\[/) { in_list = 0; open_flow(line); next }
+      in_list = 0
+      while (m > 0 && ind <= li[m]) m--
+      if (m > 0 && m + 1 == n && ci[m] < 0 && line ~ /^\{/) { m--; open_braces(line); next }
+      if (m == 0) { if (ind != 0) next }
+      else if (ci[m] < 0) ci[m] = ind
+      else if (ind != ci[m]) next
+      colon = index(line, ":"); if (!colon) next
+      name = scalar(substr(line, 1, colon - 1)); rest = value_of(substr(line, colon + 1))
+      if (name != seg[m + 1]) next
+      if (m + 1 < n && substr(rest, 1, 1) == "{") open_braces(rest)
+      else if (m + 1 < n) { m++; li[m] = ind; ci[m] = -1 }
+      else if (substr(rest, 1, 1) == "[") open_flow(rest)
+      else if (scalar(rest) == "") { in_list = 1; items = 0; ki = ind }
     }
   ' "$policy"
   return 0
@@ -807,7 +883,7 @@ policy_reader_get_subtree_json() {
 
 # Public: read a top-level list of scalars (e.g. blocked_paths). Emits
 # one entry per line on stdout. Supports flow-form arrays via Tier 1 /
-# Tier 2; Tier 3 only handles block-form.
+# Tier 2, and the usual forms of them via Tier 3.
 #
 # Exit: 0 = ok (even when empty), 1 = unreadable.
 policy_reader_get_list() {
@@ -870,9 +946,8 @@ policy_reader_get_list() {
       return 0
     fi
     # Codex round 2 P2 (2026-05-16): jq absent but Tier 1/2 produced
-    # JSON — iterate via python3 rather than falling through to Tier 3
-    # (which only handles block-form lists and would silently miss
-    # flow-form `blocked_paths: [.env, ...]`). The JSON payload is
+    # JSON — iterate via python3 rather than falling through to Tier 3,
+    # which is not a full YAML parser. The JSON payload is
     # passed as argv so a malicious value cannot inject code; argv
     # length on every modern OS comfortably accommodates policy.yaml
     # contents (kilobytes, not megabytes).
@@ -913,7 +988,7 @@ if isinstance(doc, list):
     # to Tier 3 (block-form awk parser).
   fi
 
-  # Tier 3 awk (block-form only).
+  # Tier 3 awk.
   if [ "$force" = "" ] || [ "$force" = "awk" ]; then
     if _pr_tier3_get_list "$key"; then
       return 0

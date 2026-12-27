@@ -1076,10 +1076,12 @@ _bootstrap_shim_pm_route() {
   active_root=$(cd "$rea_root" 2>/dev/null && pwd -P) || return 1
 
   # An opt-out in the session's own project holds here too: a nested project
-  # cannot turn the allowlist back on.
-  if ! _bootstrap_allowlist_policy_enabled "$(rea_root)/.rea/policy.yaml"; then
-    return 1
-  fi
+  # cannot turn the allowlist back on. So does an opt-out in any project around
+  # the call.
+  local opt_out_root
+  for opt_out_root in "$(rea_root)" "${_SHIM_POLICY_ROOTS[@]:-$rea_root}"; do
+    _bootstrap_allowlist_policy_enabled "$opt_out_root/.rea/policy.yaml" || return 1
+  done
 
   local policy_file="$active_root/.rea/policy.yaml"
   local pj="$active_root/package.json"

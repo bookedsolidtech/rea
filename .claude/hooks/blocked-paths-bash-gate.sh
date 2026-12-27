@@ -36,7 +36,7 @@ shim_cli_missing_relevant() {
       (.tool_input.command // "") | tostring
     ' 2>/dev/null || true)
   else
-    cli_missing_cmd="$INPUT"
+    cli_missing_cmd=$(_shim_payload_string tool_input.command) || cli_missing_cmd="$INPUT"
   fi
   if [ -z "$cli_missing_cmd" ]; then
     return 1
@@ -46,18 +46,7 @@ shim_cli_missing_relevant() {
   # only. R7-P1: PM-route can ALSO return 2 (audit-integrity fail)
   # which MUST refuse via banner regardless of substring scan.
   local matched_blocked=0
-  local policy_file="${REA_ROOT}/.rea/policy.yaml"
-  if [ -f "$policy_file" ]; then
-    # shellcheck source=_lib/policy-reader.sh
-    source "$(dirname "$0")/_lib/policy-reader.sh"
-    local entry
-    while IFS= read -r entry; do
-      [ -z "$entry" ] && continue
-      case "$cli_missing_cmd" in
-        *"$entry"*) matched_blocked=1; break ;;
-      esac
-    done < <(policy_reader_get_list blocked_paths 2>/dev/null)
-  fi
+  _shim_rules_match blocked_paths "$cli_missing_cmd" && matched_blocked=1
 
   # shellcheck source=_lib/bootstrap-allowlist.sh
   source "$(dirname "$0")/_lib/bootstrap-allowlist.sh"

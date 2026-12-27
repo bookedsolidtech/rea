@@ -383,12 +383,12 @@ process.stdin.on('end', () => {
     fs.writeFileSync(path.join(reaProj, 'policy.yaml'), contents);
   }
 
-  function runShimIn(command: string): ShimResult {
+  function runShimIn(command: string, dir = projectDir): ShimResult {
     const res = spawnSync('bash', [SHIM], {
-      cwd: projectDir,
+      cwd: dir,
       env: {
         PATH: process.env.PATH ?? '',
-        CLAUDE_PROJECT_DIR: projectDir,
+        CLAUDE_PROJECT_DIR: dir,
         HOME: process.env.HOME ?? '/tmp',
         REA_SHIM_CACHE: '0',
       },
@@ -446,6 +446,23 @@ process.stdin.on('end', () => {
       expect(r.stderr).not.toContain('global'); // veto is silent, not a bad:global advisory
     });
     if (!ran) expect(fs.existsSync(REAL_REA)).toBe(true);
+  });
+
+  it.each([
+    [false, 2],
+    [true, 0],
+  ])('allow_global_cli: %s in a project around the session → exit %i', (allowed, status) => {
+    if (!bashExists()) return;
+    withFreshRea((reaDir) => {
+      const inner = path.join(fs.realpathSync(projectDir), 'packages', 'inner');
+      fs.mkdirSync(path.join(inner, '.rea'), { recursive: true });
+      installGlobalCli(reaDir);
+      blessRegistry(reaDir, inner);
+      writePolicy(`profile: bst-internal\nruntime:\n  allow_global_cli: ${allowed}\n`);
+      fs.writeFileSync(path.join(inner, '.rea', 'policy.yaml'), ACTIVE_POLICY);
+      const r = runShimIn('git push origin main', inner);
+      expect(r.status, r.stderr).toBe(status);
+    });
   });
 
   it('un-blessed global-only repo: `git push` still refuses cli-missing (feature-absent parity, silent)', () => {

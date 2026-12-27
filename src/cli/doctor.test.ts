@@ -2453,6 +2453,7 @@ describe('rea doctor — policy-reader tier checks (0.39.0)', () => {
       const result = checkPolicyReaderTierSummary(dir, probes.onlyTier3());
       expect(result.status).toBe('warn');
       expect(result.detail).toMatch(/only Tier 3/);
+      expect(result.detail).toMatch(/lists are read in either form/);
       expect(result.detail).toMatch(/silently\s+no-ops/);
       expect(result.detail).toMatch(/Restore Tier 1.*or Tier 2/);
     });
@@ -2478,8 +2479,7 @@ describe('rea doctor — policy-reader tier checks (0.39.0)', () => {
       // Tier 1 is reachable so flow-form SCALARS work. But
       // `policy_reader_get_list` needs jq OR python3 to iterate JSON
       // arrays — without either, flow-form `blocked_paths: [.env, ...]`
-      // silently falls through to Tier 3 awk which only handles block
-      // form. Pre-fix the summary returned `pass`; now it returns
+      // falls through to Tier 3 awk, which is not a full YAML parser. Pre-fix the summary returned `pass`; now it returns
       // `warn` with a precise remediation.
       const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rea-pr-sum-')));
       cleanup.push(dir);
