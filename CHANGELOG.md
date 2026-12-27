@@ -1,5 +1,21 @@
 # @bookedsolid/rea
 
+## 0.54.9
+
+### Patch Changes
+
+- 7105586: `billing-cap-halt` no longer blocks harmless calls when the installed rea CLI cannot run.
+
+  With `node` missing from PATH, or a CLI that fails the sandbox check, any tool output that mentioned a phrase such as "spending cap" was refused. Now only a failed Bash command with a billing error on stderr is. Without both `node` and `jq`, a Bash command that mentions such a phrase is still refused.
+
+- 7105586: [security] A pre-push hook could let a push through without checking for a review.
+  - `rea upgrade` installed an outdated `.husky/pre-push`. If the rea CLI it found had no `preflight` command (before 0.26), the hook skipped the review check. It now installs the current hook, which refuses the push. Run `rea upgrade` to get it; `rea init` leaves an existing `.husky/pre-push` in place.
+  - This also holds for a policy that does not set a review mode, because `enforced` is the default. Projects with `review.local_review.mode: off`, with an `artifact_gates` block that does not enable `g3_review`, or without a policy, are not affected.
+  - When the rea CLI is missing, the exception for the install that restores it no longer applies in a folder with its own `package.json`. Run the install from the top of the project.
+  - The `rea-wayfinder` skill no longer adds implementation tickets for gated work before the spec is ratified.
+  - `bootstrap_allowlist` opt-outs followed by a YAML comment are honored when the rea CLI is missing.
+  - Without a usable rea CLI, a gate whose mode comes from a YAML alias counts as `enforce`. It used to count as `off`.
+
 ## 0.54.8
 
 ### Patch Changes
@@ -4341,13 +4357,13 @@ codex-review --also-set-cache`) on every push, produced a 1,250-line bash
 
   This release replaces the entire stack with a stateless gate:
 
-                                                                                                                                            git push
-                                                                                                                                              → .husky/pre-push → rea hook push-gate
-                                                                                                                                              → codex exec review --base <ref> --json
-                                                                                                                                              → parse verdict from streamed findings
-                                                                                                                                              → block on [P1] (blocking) or [P2] when concerns_blocks=true
-                                                                                                                                              → write .rea/last-review.json + audit record
-                                                                                                                                              → exit 0 / 1 (HALT) / 2 (blocked)
+                                                                                                                                              git push
+                                                                                                                                                → .husky/pre-push → rea hook push-gate
+                                                                                                                                                → codex exec review --base <ref> --json
+                                                                                                                                                → parse verdict from streamed findings
+                                                                                                                                                → block on [P1] (blocking) or [P2] when concerns_blocks=true
+                                                                                                                                                → write .rea/last-review.json + audit record
+                                                                                                                                                → exit 0 / 1 (HALT) / 2 (blocked)
 
   Codex is run fresh on every push. No cache. No SHA matching. No receipt
   consultation. When the gate blocks, Claude reads stderr + the
