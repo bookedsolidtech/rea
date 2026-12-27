@@ -144,7 +144,7 @@ Every non-trivial change should end with `/codex-review` before merge. This is n
 
 ### Codex review routing (0.27.0+)
 
-When dispatching a codex review, default to `rea hook codex-review` (the bundled CLI) or direct Bash invocation of `codex exec review --json --ephemeral`. The `codex-adversarial` agent is a **thin shim** that produces a ledger entry (verdict + finding count + raw JSON path), not a verbose analysis. If a specialist needs codex's view on a specific finding, route them to the raw JSON output file at `$TMPDIR/rea-codex-<sha>-<nonce>.json`, NOT a wrapper-agent re-interpretation.
+When dispatching a codex review, use `rea hook codex-review` (the bundled CLI). Do not run `codex` directly: without a model it uses the default in `~/.codex/config.toml`, not the one this project's policy or rea sets. The `codex-adversarial` agent is a **thin shim** that produces a ledger entry (verdict + finding count + raw JSON path), not a verbose analysis. If a specialist needs codex's view on a specific finding, route them to the raw JSON output file at `$TMPDIR/rea-codex-<sha>-<nonce>.json`, NOT a wrapper-agent re-interpretation.
 
 The verbose-paraphrased path (`/codex-review --verbose`) costs 3 Opus turns per round versus 1 turn for the thin path. Marathon-mode iteration burns through that quickly. Prefer thin unless the audience genuinely benefits from prose.
 

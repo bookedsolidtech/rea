@@ -34,7 +34,7 @@ The CLI always emits an audit entry of `tool_name: codex.review` — pass, conce
 
    The CLI does ALL of the following internally:
 
-   - Spawns `codex exec review --json --ephemeral` with the iron-gate model defaults (`gpt-5.4` + `high` reasoning) the push-gate also uses.
+   - Spawns `codex exec review --json --ephemeral` with the iron-gate model defaults (`gpt-6-sol` + `high` reasoning) the push-gate also uses.
    - Tees raw JSONL stdout to a tempfile (`$TMPDIR/rea-codex-<sha>-<nonce>.json`).
    - Parses the verdict (`pass | concerns | blocking`) and finding count from the agent_message stream.
    - Writes a `codex.review` audit entry with `head_sha`, `target`, `finding_count`, `verdict`, `model`, `reasoning_effort`, and `raw_path`.

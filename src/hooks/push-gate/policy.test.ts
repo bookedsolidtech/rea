@@ -59,16 +59,15 @@ describe('resolvePushGatePolicy', () => {
     });
   });
 
-  it('PUSH_GATE_DEFAULT_CODEX_MODEL is the newest flagship (iron-gate default, 0.52.0 ladder top)', () => {
+  it('PUSH_GATE_DEFAULT_CODEX_MODEL is gpt-6-sol, the ladder top', () => {
     // The plain `codex exec review` form falls through to codex-auto-review
     // (a special-purpose lower-reasoning model). The iron-gate posture pins
-    // the flagship by default — verdict consistency over per-push compute
-    // cost. 0.52.0: the flagship is the model-LADDER top, falling to older
+    // the model-LADDER top by default (0.52.0), falling to older
     // rungs on accounts without it; the codex-runner parity test pins
     // PUSH_GATE_DEFAULT_CODEX_MODEL === IRON_GATE_MODEL_LADDER[0].
-    // 0.54.0: gpt-6-astra — the 5.x rungs are unreachable on a ChatGPT-auth
+    // The 5.x rungs alone are not enough: they are unreachable on a ChatGPT-auth
     // Codex account (5.5 → 404, 5.4 → 400).
-    expect(PUSH_GATE_DEFAULT_CODEX_MODEL).toBe('gpt-6-astra');
+    expect(PUSH_GATE_DEFAULT_CODEX_MODEL).toBe('gpt-6-sol');
   });
 
   it('PUSH_GATE_DEFAULT_CODEX_REASONING_EFFORT is high (iron-gate default, 0.14.0+)', () => {

@@ -637,7 +637,7 @@ The marathon norm is single-commit-per-PR with amends. The flow:
 ```
 edit working tree
   ↓
-local codex review (gpt-5.4 / reasoning_effort=high)
+local codex review (gpt-6-sol / reasoning_effort=high)
   ↓
 amend the SAME commit with the fix
   ↓
@@ -673,7 +673,7 @@ last round had findings but I addressed them" without re-running.
 ### When to use direct-Bash codex vs the wrapper agent
 
 - **Default**: direct-Bash `rea hook codex-review` (0.27.0+) —
-  thin invocation, gpt-5.4 / reasoning_effort=high, ~80 LOC. Cheap
+  thin invocation, gpt-6-sol / reasoning_effort=high, ~80 LOC. Cheap
   to iterate.
 - **Verbose / triple-Opus burn**: `/codex-review --verbose` —
   wrapper-agent path, useful when you want Opus's narrative

@@ -213,8 +213,8 @@ describe('runHookCodexReview — pass verdict (no findings)', () => {
     const lastDashC = args.lastIndexOf('-c');
     expect(execIdx).toBeGreaterThan(lastDashC);
     // 0.52.0: the iron-gate default is the model-ladder top. Asserted against
-    // the ladder itself, not a literal, so prepending a new flagship does not
-    // falsify it (0.54.0 added gpt-6-astra).
+    // the ladder itself, not a literal, so changing the ladder does not
+    // falsify it.
     expect(args).toContain(`model="${IRON_GATE_MODEL_LADDER[0]}"`);
     expect(args).toContain('model_reasoning_effort="high"');
     expect(args).toContain('--json');

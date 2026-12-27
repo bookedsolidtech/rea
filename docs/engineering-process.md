@@ -90,14 +90,15 @@ knobs.
 
 ## Codex review invocation pattern (0.27.0+)
 
-Use `rea hook codex-review` (the bundled CLI) or invoke `codex exec
-review --json --ephemeral` directly. The `codex-adversarial` agent and
+Use `rea hook codex-review` (the bundled CLI). Do not run `codex exec
+review` directly: without a model it uses the default in
+`~/.codex/config.toml`, not the one your policy or rea sets. The `codex-adversarial` agent and
 `/codex-review` slash command default to the thin-shim pattern. Do
 NOT use the verbose wrapper unless you specifically need
 Claude-paraphrased findings (e.g., teaching context for someone
 unfamiliar with codex JSON shape).
 
-The CLI handles iron-gate model defaults (`gpt-5.4` + `high`
+The CLI handles iron-gate model defaults (`gpt-6-sol` + `high`
 reasoning), raw-JSONL tee to `$TMPDIR/rea-codex-<sha>-<nonce>.json`,
 audit-entry writing (`codex.review` shape), and verdict-to-exit-code
 mapping (0 pass / 1 concerns / 2 blocking). The stderr line is a
