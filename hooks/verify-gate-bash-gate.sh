@@ -28,11 +28,12 @@
 #
 # # When the CLI is missing under `enforce`
 #
-# Nothing can scan the command, so it is refused, with two exceptions: the
-# package-manager installs of `_lib/bootstrap-allowlist.sh` (they restore the
-# CLI; each allow is audited), and a single plain read-only command. An
-# install runs the project's lifecycle scripts, which this shim cannot
-# inspect. The refusal never depends on whether the text names the store.
+# Nothing can scan the command, so it is refused, except the package-manager
+# installs of `_lib/bootstrap-allowlist.sh` (they restore the CLI; each allow
+# is audited). An install runs the project's lifecycle scripts, which this
+# shim cannot inspect. Commands such as `cat` are refused too: the shell may
+# have a function or alias of that name, which this shim cannot see. The
+# refusal never depends on whether the text names the store.
 
 set -uo pipefail
 
@@ -92,24 +93,6 @@ _vgb_is_plain() {
   return 0
 }
 
-# True when plain command $1 is a tool that has no option to write a file or
-# start a program, resolved from a system directory. git, find, sort, sed and
-# rg are absent on purpose: each can do one or the other.
-_vgb_is_read_only() {
-  local IFS=$' \t\n'
-  local -a argv
-  read -ra argv <<<"$1"
-  [ "${#argv[@]}" -gt 0 ] || return 1
-  case "${argv[0]}" in
-    cat | grep | head | ls | pwd | stat | tail | wc) ;;
-    *) return 1 ;;
-  esac
-  case "$(type -P "${argv[0]}" 2>/dev/null)" in
-    "/bin/${argv[0]}" | "/usr/bin/${argv[0]}") return 0 ;;
-  esac
-  return 1
-}
-
 # True when an install started in $1 uses REA_ROOT's own package.json, the
 # one the allowlist checks: package managers take the nearest one.
 _vgb_installs_in_root() {
@@ -139,9 +122,6 @@ shim_cli_missing_relevant() {
     cwd=$(_shim_payload_string cwd 2>/dev/null) || return 0
   fi
   _vgb_is_plain "$cmd" || return 0
-  if _vgb_is_read_only "$cmd"; then
-    exit 0
-  fi
   _vgb_installs_in_root "$cwd" || return 0
   # shellcheck source=_lib/bootstrap-allowlist.sh
   source "$(dirname "$0")/_lib/bootstrap-allowlist.sh"

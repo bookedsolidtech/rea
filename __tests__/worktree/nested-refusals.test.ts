@@ -232,6 +232,14 @@ function call(
   });
 }
 
+/** The usual PATH with a `git` that always fails. */
+function pathWithBrokenGit(): string {
+  const bin = path.join(scratch, 'broken-git');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(`${bin}/git`, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  return `${bin}:${process.env['PATH'] ?? ''}`;
+}
+
 /** A PATH with the system tools, no Node and only `parser` to read JSON. */
 function toolsWithoutNode(parser: string): string {
   const bin = path.join(scratch, `tools-${parser}`);
@@ -462,6 +470,123 @@ describe.skipIf(!ENABLED)('a plain folder with stricter rules than the project a
       });
     },
   );
+  it.concurrent.each(['blocked-paths-bash-gate', 'secret-scanner'])(
+    'a freeze in N counts when git fails: %s',
+    async (hook) => {
+      const f = fixture('plain', false, OWN_RULES, '-frozen', ({ O, N }) => {
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX);
+        fs.writeFileSync(`${N}/.rea/HALT`, 'frozen here');
+      });
+      const env = { PATH: pathWithBrokenGit() };
+      for (const extra of [{ env }, { env, command: [] }]) {
+        const r = await run(hook, f, 'in O', 'Bash', 'ls', 'packages/x', extra);
+        expect(r.stderr).toContain('frozen here');
+        expect(r.status).toBe(2);
+      }
+    },
+  );
+
+  it.concurrent.each<[string, (N: string) => void]>([
+    ['git fails', () => undefined],
+    ['git fails and N has a malformed .git', (N) => fs.writeFileSync(`${N}/.git`, 'junk')],
+    ['N has a malformed .git', (N) => fs.writeFileSync(`${N}/.git`, 'junk')],
+    ['N has a .git that leads nowhere', (N) => fs.writeFileSync(`${N}/.git`, 'gitdir: /no\n')],
+  ])('a freeze in O stops a session in N: %s', async (label, change) => {
+    const f = fixture('plain', false, LAX, `-outer-${label.replace(/\W+/g, '-')}`, ({ O, N }) => {
+      fs.writeFileSync(`${O}/.rea/HALT`, 'frozen above');
+      change(N);
+    });
+    const env = label.startsWith('git fails') ? { PATH: pathWithBrokenGit() } : {};
+    for (const extra of [{ env }, { env, command: [] }]) {
+      const r = await run('secret-scanner', f, 'in N', 'Bash', 'ls', '', {
+        session: '$N',
+        ...extra,
+      });
+      expect(r.stderr).toContain('frozen above');
+      expect(r.status).toBe(2);
+    }
+  });
+
+  it.concurrent.each<[string, (git: string) => void]>([
+    ['a junk HEAD', (git) => fs.writeFileSync(`${git}/HEAD`, 'junk')],
+    ['only a valid HEAD', (git) => fs.writeFileSync(`${git}/HEAD`, 'ref: refs/heads/main\n')],
+  ])('a .git folder with %s above N does not hide a freeze in N', async (label, make) => {
+    const f = fixture('plain', false, LAX, `-git-${label.replaceAll(' ', '-')}`, ({ N }) => {
+      fs.writeFileSync(`${N}/.rea/HALT`, 'frozen here');
+      const git = `${path.dirname(N)}/.git`;
+      fs.mkdirSync(git);
+      make(git);
+    });
+    for (const env of [{}, { PATH: pathWithBrokenGit() }]) {
+      for (const extra of [{ env }, { env, command: [] }]) {
+        const r = await run('secret-scanner', f, 'in O', 'Bash', 'ls', 'packages/x', extra);
+        expect(r.stderr).toContain('frozen here');
+        expect(r.status).toBe(2);
+      }
+    }
+  });
+
+  // A worktree beside O, or inside it without a `.rea/` of its own.
+  it.concurrent.each(
+    ['blocked-paths-bash-gate', 'scan-bash'].flatMap((hook) =>
+      ['beside', 'inside'].flatMap((place) =>
+        [true, false].map((git) => [hook, place, git] as const),
+      ),
+    ),
+  )('rules in a worktree of O count: %s, %s O, git works: %s', async (hook, place, git) => {
+    const cli = hook === 'scan-bash' ? { command: ['--mode', 'blocked'] } : {};
+    const env = git ? {} : { env: { PATH: pathWithBrokenGit() } };
+    await inSlot(async (slot) => {
+      const f = fixture('plain', false, null, `-worktree-${hook}-${place}-${git}`, ({ O }) =>
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX),
+      )(slot);
+      const W = place === 'beside' ? `${f.O}-worktree` : `${f.O}/worktree`;
+      const inO = (...args: string[]): void =>
+        void execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+          cwd: f.O,
+          stdio: 'ignore',
+        });
+      inO('commit', '-q', '--no-verify', '--allow-empty', '-m', 'x');
+      inO('worktree', 'add', '-q', '--detach', W);
+      fs.rmSync(`${W}/.rea`, { recursive: true, force: true });
+      const N = `${W}/packages/y`;
+      fs.mkdirSync(`${N}/.rea`, { recursive: true });
+      fs.writeFileSync(`${N}/.rea/policy.yaml`, OWN_RULES);
+      const at = path.relative(f.O, N);
+      if (place === 'inside') {
+        const r = await call(slot, hook, f, 'in O', 'Bash', 'echo x > private/a.txt', at, {
+          ...cli,
+          ...env,
+        });
+        expect(r.status).toBe(2);
+      }
+      fs.writeFileSync(`${N}/.rea/HALT`, 'frozen here');
+      if (place === 'inside' || hook !== 'scan-bash') {
+        const r = await call(slot, hook, f, 'in O', 'Bash', 'ls', at, { ...cli, ...env });
+        expect(r.stderr).toContain('frozen here');
+        expect(r.status).toBe(2);
+      }
+    });
+  });
+
+  it.concurrent.each([
+    ['blocked', 'echo x > private/a.txt', 'in N', 2],
+    ['protected', 'echo x > guarded/a.txt', 'in N', 2],
+    ['blocked', 'echo x > ok.txt', 'in N', 0],
+    ['protected', 'echo x > ok.txt', 'in N', 0],
+    ['blocked', 'echo x > private/a.txt', 'in O', 0],
+    ['protected', 'echo x > guarded/a.txt', 'in O', 0],
+  ] as const)(
+    'scan-bash --mode %s follows the rules of N: %s %s',
+    async (mode, cmd, where, status) => {
+      const f = fixture('plain', false, OWN_RULES, '-scan', ({ O }) =>
+        fs.writeFileSync(`${O}/.rea/policy.yaml`, LAX),
+      );
+      const r = await run('scan-bash', f, where, 'Bash', cmd, '', { command: ['--mode', mode] });
+      expect(r.status).toBe(status);
+    },
+  );
+
   it.concurrent.each(GATES)(
     'a CLI in a project between N and O does not run before the one of O: %s',
     async (hook, tool, arg) => {
@@ -623,6 +748,53 @@ describe.skipIf(!ENABLED)('a plain folder with stricter rules than the project a
     }
     expect(outside.stderr).not.toContain('frozen here');
     expect(outside.status).toBe(0);
+  });
+
+  // B stands beside O or inside it. Its freeze and rules are not O's.
+  it.concurrent.each<[string, string, string]>([
+    ...HOOKS.map((hook): [string, string, string] => [hook, 'inside', 'packages/y']),
+    ['blocked-paths-bash-gate', 'inside, no .rea', 'packages/y'],
+    ['secret-scanner', 'inside, no .rea', 'packages/y'],
+    ['blocked-paths-bash-gate', 'inside, git fails', 'packages/y'],
+    ['secret-scanner', 'inside, git fails', ''],
+    ...['blocked-paths-bash-gate', 'local-review-gate', 'secret-scanner'].flatMap(
+      (hook): Array<[string, string, string]> => [
+        [hook, 'inside', ''],
+        [hook, 'beside', ''],
+        [hook, 'beside', 'packages/y'],
+      ],
+    ),
+  ])('the freeze and rules of another repository do not count: %s, %s O, %s', async (...row) => {
+    const [hook, place, sub] = row;
+    await inSlot(async (slot) => {
+      const f = fixture(
+        'plain',
+        false,
+        null,
+        `-foreign-${row.join('-').replace(/\W+/g, '-')}`,
+        (made) => fs.writeFileSync(`${made.O}/.rea/policy.yaml`, LAX),
+      )(slot);
+      // Inside O, a project of O stands between the two repositories.
+      const B = place === 'beside' ? `${f.O}-other` : `${f.O}/between/other`;
+      const projects = [`${B}/packages/y`];
+      if (!place.endsWith('no .rea')) projects.push(B);
+      if (place !== 'beside') projects.push(path.dirname(B));
+      for (const dir of projects) {
+        fs.mkdirSync(`${dir}/.rea`, { recursive: true });
+        fs.writeFileSync(`${dir}/.rea/policy.yaml`, OWN_RULES);
+        fs.writeFileSync(`${dir}/.rea/HALT`, 'frozen elsewhere');
+      }
+      execFileSync('git', ['init', '-q', B]);
+      const at = path.join(path.relative(f.O, B), sub);
+      for (const command of [undefined, ...(hook.startsWith('delegation-') ? [] : [[]])]) {
+        const r = await call(slot, hook, f, 'in O', 'Bash', 'make all', at, {
+          ...(command === undefined ? {} : { command }),
+          ...(place.endsWith('git fails') ? { env: { PATH: pathWithBrokenGit() } } : {}),
+        });
+        expect(r.stderr).not.toContain('frozen elsewhere');
+        expect(r.status).toBe(0);
+      }
+    });
   });
 
   // The CLI called directly, without the shell hook in front of it.
