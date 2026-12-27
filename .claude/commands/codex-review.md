@@ -39,7 +39,7 @@ rea hook codex-review --base origin/main --json | tee /tmp/rea-codex-last.json
 rea hook codex-review --last-n-commits 5 --json
 ```
 
-The CLI runs `codex exec review --json --ephemeral` directly with the iron-gate model defaults (`gpt-5.4` + `high` reasoning), tees raw JSONL to `$TMPDIR/rea-codex-<sha>-<nonce>.json`, and writes a `codex.review` audit entry. Exit codes: 0 (pass), 1 (concerns), 2 (blocking / codex error / HALT).
+The CLI runs `codex exec review --json --ephemeral` directly with the iron-gate model defaults (`gpt-6-sol` + `high` reasoning), tees raw JSONL to `$TMPDIR/rea-codex-<sha>-<nonce>.json`, and writes a `codex.review` audit entry. Exit codes: 0 (pass), 1 (concerns), 2 (blocking / codex error / HALT).
 
 The stdout JSON shape:
 

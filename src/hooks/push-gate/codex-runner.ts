@@ -38,17 +38,19 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
  * an unsupported explicit pin fails loudly with remediation (and can
  * never silently pass; see CodexModelUnsupportedError).
  *
- * Bump here (prepend the new flagship) to bump everywhere.
+ * Bump here to bump everywhere. `gpt-6-astra` must not be on this list: it was
+ * the top entry from 0.54.0 to 0.54.9, and the owner ruled it out as a default
+ * and as a fallback. A project can still pin it.
  *
- * 0.54.0: `gpt-6-astra` prepended. Both prior rungs are unreachable on a
- * ChatGPT-auth Codex account as of 2026-09-09 — `gpt-5.5` answers 404
+ * 0.54.0: a model above the 5.x entries is needed, because both are
+ * unreachable on a ChatGPT-auth Codex account as of 2026-09-09 — `gpt-5.5` answers 404
  * ("does not exist or you do not have access") and `gpt-5.4` answers 400
  * ("not supported when using Codex with a ChatGPT account"), so every
  * `codex_required` install without an explicit pin was dead at the gate.
- * The old rungs are KEPT below astra: an API-key account may still resolve
+ * The old rungs are KEPT below it: an API-key account may still resolve
  * them, and a rejected rung costs ~2s with no review compute.
  */
-export const IRON_GATE_MODEL_LADDER: readonly string[] = ['gpt-6-astra', 'gpt-5.5', 'gpt-5.4'];
+export const IRON_GATE_MODEL_LADDER: readonly string[] = ['gpt-6-sol', 'gpt-5.5', 'gpt-5.4'];
 
 /**
  * Default codex model when policy doesn't pin one — the TOP of the

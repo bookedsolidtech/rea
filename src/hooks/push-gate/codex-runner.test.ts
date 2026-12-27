@@ -524,10 +524,15 @@ describe('runCodexReview — onAttempt attribution (0.52.0 review P3)', () => {
       }),
     ).rejects.toBeInstanceOf(CodexProtocolError);
     // Two rungs are scripted, so exactly the first two are attempted —
-    // asserted as a slice rather than the whole ladder so prepending a new
-    // flagship (0.54.0 added gpt-6-astra) does not falsify the assertion.
+    // asserted as a slice rather than the whole ladder so changing the
+    // ladder does not falsify the assertion.
     expect(attempts).toEqual(IRON_GATE_MODEL_LADDER.slice(0, 2));
     expect(attempts[attempts.length - 1]).toBe(IRON_GATE_MODEL_LADDER[1]);
+  });
+
+  it('never offers an Astra model as default or fallback', () => {
+    expect(IRON_GATE_MODEL_LADDER.filter((m) => /astra/i.test(m))).toEqual([]);
+    expect(IRON_GATE_MODEL_LADDER[0]).toBe('gpt-6-sol');
   });
 
   it('onAttempt callback errors never break the run', async () => {

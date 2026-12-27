@@ -155,12 +155,11 @@ export interface ReviewPolicy {
   /**
    * Codex CLI model override (0.13.4+). Pinned via `-c model="<name>"` on
    * every `codex exec review` invocation. When unset (0.52.0), the runtime
-   * rides the model LADDER (`IRON_GATE_MODEL_LADDER`: gpt-6-astra → gpt-5.5 → gpt-5.4,
-   * newest-first with automatic fallback for accounts lacking the newest
-   * flagship) — never codex's own `codex-auto-review` default.
+   * rides the model LADDER (`IRON_GATE_MODEL_LADDER`: gpt-6-sol → gpt-5.5 → gpt-5.4,
+   * with automatic fallback for accounts lacking the first model) — never codex's own `codex-auto-review` default.
    *
-   * RECOMMENDATION: leave UNSET and ride the ladder so installs stay on
-   * the newest flagship automatically. An explicit pin is authoritative
+   * RECOMMENDATION: leave UNSET and ride the ladder, so installs follow
+   * rea's default. An explicit pin is authoritative
    * (no ladder substitution) and an unsupported pin fails loudly — never
    * a silent pass (CodexModelUnsupportedError).
    *
