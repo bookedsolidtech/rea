@@ -991,7 +991,8 @@ shim_worktree_handoff() {
   if command -v jq >/dev/null 2>&1; then
     _payload_cwd=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || true)
   elif command -v python3 >/dev/null 2>&1; then
-    _payload_cwd=$(printf '%s' "$INPUT" | python3 -c '
+    # -I: a json.py in the current folder must not run.
+    _payload_cwd=$(printf '%s' "$INPUT" | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -1174,20 +1175,22 @@ _shim_set_policy_roots() {
         if [ "$dir" -ef "$REA_ROOT" ]; then
           inside=1
         else
-          # `top` is that of the nearest project, so the one of REA_ROOT when the
-          # call is in it. `$dir` may be above it, in a parent repository. The
-          # walk then never meets `top`, and `above` is emptied after the loop.
           [ -n "$top" ] || top=$(git -C "$near" rev-parse --show-toplevel 2>/dev/null) \
             || top=/
           above+=("$dir")
         fi
       fi
+      # The repository the nearest project is in ends here. A parent repository
+      # is never looked at.
+      if [ -n "$near" ] && [ -z "$top" ] && [ -e "$dir/.git" ] \
+         && _shim_repo_id "$dir" >/dev/null; then
+        top=$dir
+      fi
       [ -z "$top" ] || ! [ "$dir" -ef "$top" ] || break
       dir=${dir%/*}
     done
-    # A walk that reached / without meeting the repository top started at that
-    # top or above it. This is how a parent repository is left out when REA_ROOT
-    # is itself a repository top: what the walk found above it is dropped here.
+    # The walk went past the top that git names, so git and the files disagree
+    # about the repository. Drop what it found.
     [ -n "$dir" ] || [ "$top" = / ] || above=()
     if [ -n "$dir" ] || [ "$top" = / ]; then
       repo=$top
@@ -1196,11 +1199,11 @@ _shim_set_policy_roots() {
          && _shim_other_repo "$repo" "$REA_ROOT" "$inside"; then
         continue
       fi
-      _SHIM_POLICY_ROOTS+=("${above[@]}")
+      _SHIM_POLICY_ROOTS+=(${above[@]+"${above[@]}"})
       return 0
     fi
-    # In a project with no other around it, or in REA_ROOT with only a parent
-    # repository around it: settled, so the other folders are not asked.
+    # In a project with no other around it: settled, so the other folders are
+    # not asked.
     if [ -n "$near" ]; then
       [ -n "$top" ] && ! [ "$near" -ef "$REA_ROOT" ] || return 0
     fi

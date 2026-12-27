@@ -402,9 +402,8 @@ _bootstrap_emit_audit() {
   # value and append two records with the same chain pointer —
   # forking the audit chain and breaking `rea audit verify`.
   #
-  # mkdir is the canonical portable mutex on POSIX: creation is
-  # atomic w.r.t. concurrent processes, fails fast if the dir exists,
-  # and works on macOS/Linux/Alpine/Busybox without external tools.
+  # Creating a folder is the portable mutex on POSIX: the system call is
+  # atomic w.r.t. concurrent processes and fails fast if the dir exists.
   # The TS canonical writer (src/audit/append.ts) uses
   # `proper-lockfile` on `.rea/`; we cannot reach for that here
   # because the whole reason this helper runs is the CLI being
@@ -453,7 +452,11 @@ _bootstrap_emit_audit() {
     fi
   fi
   while [ "$lock_i" -lt "$lock_max_iter" ]; do
-    if mkdir "$lockdir" 2>/dev/null; then
+    # Node, not the mkdir command: that of Ubuntu 26.04 (uutils) can report
+    # success to two processes. The test first saves starting Node to wait.
+    if [ ! -d "$lockdir" ] \
+       && node -e 'try { require("fs").mkdirSync(process.argv[1]); } catch { process.exit(1); }' \
+         -- "$lockdir" 2>/dev/null; then
       lock_acquired=1
       break
     fi

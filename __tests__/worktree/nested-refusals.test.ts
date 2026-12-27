@@ -761,6 +761,10 @@ describe.skipIf(!ENABLED)('a plain folder with stricter rules than the project a
     ['git status ; git push --force origin main', 2],
     ['git status > a.txt; rm -rf b', 2],
     ['git status\nrm -rf b', 2],
+    ['npm view @bookedsolid/rea@0.54.6 version --json', 0],
+    ['npm view rea; rm -rf b', 2],
+    ['npm view rea --registry=https://example.com', 2],
+    ['npm publish', 2],
     ['node --run build', 2],
     ['yarn build', 2],
     ['node --run lint', 2],
@@ -840,6 +844,30 @@ describe.skipIf(!ENABLED)('a plain folder with stricter rules than the project a
       session: '$N',
     });
     expect(r.status, r.stderr).toBe(0);
+  });
+
+  it.concurrent('nor its rules, without an install and when git fails', async () => {
+    const f = fixture('own', false, LAX, '-parent-rules-no-git', ({ O }) => {
+      fs.writeFileSync(`${O}/.rea/policy.yaml`, OWN_RULES);
+      fs.rmSync(`${O}/node_modules/@bookedsolid/rea/dist`, { recursive: true });
+    });
+    const r = await run('blocked-paths-enforcer', f, 'in N', 'Write', '$N/private/a.txt', '', {
+      session: '$N',
+      env: { PATH: pathWithBrokenGit() },
+    });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  it.concurrent('a json.py in the current folder does not run', async () => {
+    const ran = path.join(scratch, 'json-py-ran');
+    const f = fixture('own', true, LAX, '-json-py', ({ N }) => {
+      fs.writeFileSync(`${N}/json.py`, `open(${JSON.stringify(ran)}, "w").close()\n`);
+    });
+    const r = await run('blocked-paths-bash-gate', f, 'in N', 'Bash', 'ls', '', {
+      env: { PATH: `${toolsWithoutNode('python3')}:${path.dirname(process.execPath)}` },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(ran)).toBe(false);
   });
 
   // N is lax and the project around it is strict: O's rules must hold.
