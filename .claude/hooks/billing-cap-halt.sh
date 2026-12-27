@@ -86,13 +86,10 @@ _billing_kw_match() {
 _billing_kw_strict() {
   # ERE MIRROR of the CLI's BILLING_RE (src/hooks/billing-cap-halt/
   # index.ts), so the CLI-missing path catches the SAME provider walls the
-  # compiled hook does — including the GAPPED `billing (hard )?(cap|limit)
-  # … exceeded/reached` form (e.g. "billing limit for this project
-  # exceeded") that fixed substrings missed (codex round-8 P1). bash 3.2
-  # `=~` uses ERE; the pattern is lower-case because $1 is pre-lower-cased.
-  # `[^.]{0,40}` mirrors BILLING_RE's bounded gap (newline handling differs
-  # slightly — a coarse backstop errs toward CATCHING the wall). MUST stay
-  # in sync with BILLING_RE; the parity test enforces it.
+  # compiled hook does. Neither matches a bare "billing … limit exceeded":
+  # see KNOWN GAP in that file. bash 3.2 `=~` uses ERE; the pattern is
+  # lower-case because $1 is pre-lower-cased. MUST stay in sync with
+  # BILLING_RE; the parity test enforces it.
   local re='spending cap|prepayment credits (are )?depleted|credit balance is too low|insufficient_quota'
   [[ "$1" =~ $re ]]
 }

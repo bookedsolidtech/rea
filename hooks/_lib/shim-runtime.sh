@@ -1620,6 +1620,12 @@ _shim_run_checks() {
         *)
           # bad:<reason> — sandbox refused.
           sandbox_failed=1
+          # A fail-open hook that guards a policy gate treats this like a
+          # missing CLI: the gate's mode decides.
+          if [ "$SHIM_FAIL_CLOSED_WHEN_RELEVANT" -eq 1 ] \
+             && { ! declare -F shim_cli_missing_relevant >/dev/null 2>&1 || shim_cli_missing_relevant; }; then
+            _shim_gate_cannot_run "the rea CLI failed the sandbox check ($sandbox_result)"
+          fi
           if [ "$SHIM_FAIL_OPEN" -eq 1 ]; then
             shim_emit_sandbox_skip_banner "$sandbox_result"
             exit 0
