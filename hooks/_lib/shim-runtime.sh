@@ -1082,37 +1082,94 @@ process.stdin.on("end", () => {
   fi
 }
 
+# Print the top of the git repository that $1, a physical path, is in, or `/`.
+# When git cannot tell, the nearest `.git` that leads to a repository decides.
+_shim_repo_top() {
+  local dir=$1
+  git -C "$dir" rev-parse --show-toplevel 2>/dev/null && return 0
+  while [ -n "$dir" ]; do
+    if [ -e "$dir/.git" ] && _shim_repo_id "$dir" >/dev/null; then
+      printf '%s' "$dir"
+      return 0
+    fi
+    dir=${dir%/*}
+  done
+  printf '/'
+}
+
+# Print what identifies the repository with top $1: its shared git folder, or
+# `none` for `/`. Worktrees of one repository print the same. Reads the files
+# itself, so it works when git does not. Fails unless the folder passes git's
+# own test for a repository: a valid HEAD, objects/ and refs/.
+_shim_repo_id() {
+  local dir=$1/.git line=""
+  [ "$1" != / ] || { printf 'none'; return 0; }
+  if [ -f "$dir" ]; then
+    IFS= read -r line <"$dir" || [ -n "$line" ] || return 1
+    case "$line" in 'gitdir: '*) line=${line#gitdir: } ;; *) return 1 ;; esac
+    line=${line%$'\r'}
+    case "$line" in /*) dir=$line ;; *) dir=$1/$line ;; esac
+    if [ -f "$dir/commondir" ]; then
+      line=""
+      IFS= read -r line <"$dir/commondir" || [ -n "$line" ] || return 1
+      case "$line" in /*) dir=$line ;; *) dir=$dir/$line ;; esac
+    fi
+  fi
+  [ -d "$dir/objects" ] && [ -d "$dir/refs" ] && [ -f "$dir/HEAD" ] || return 1
+  line=""
+  IFS= read -r line <"$dir/HEAD" || [ -n "$line" ] || return 1
+  [[ $line =~ ^(ref:[[:space:]]*refs/.+|[0-9a-f]{40}([0-9a-f]{24})?)$ ]] || return 1
+  (cd "$dir" 2>/dev/null && pwd -P)
+}
+
+# True when $1, a repository top, is known to be another repository than the
+# one $2 is in. When that cannot be told, the rules found there stay on. Without
+# any repository, only $3 (the call is inside $2) says that they belong together.
+_shim_other_repo() {
+  local one two
+  one=$(_shim_repo_id "$1") || return 1
+  two=$(cd "$2" 2>/dev/null && pwd -P) || return 1
+  two=$(_shim_repo_id "$(_shim_repo_top "$two")") || return 1
+  [ "$one" != "$two" ] || { [ "$one" = none ] && [ -z "$3" ]; }
+}
+
 # Set _SHIM_POLICY_ROOTS: REA_ROOT, plus every other project between the call
 # and the git toplevel (without git, every project above). A pre-check may skip
 # the CLI only when none of them wants the check. The CLI then decides which
 # rules apply. Uses physical paths, so a cwd reached through a link finds the
 # projects it is really in. git runs only when there is a second project, and is
 # asked about the nearest one: the call may be in another worktree than
-# REA_ROOT. A payload cwd that is missing or in no project falls back to the
-# hook's own directory, as in nested-rules.ts.
+# REA_ROOT. A payload cwd that is missing, in no project or in a repository
+# other than the session's falls back to the hook's own directory, as in
+# nested-rules.ts.
 _shim_set_policy_roots() {
   _SHIM_POLICY_ROOTS=("$REA_ROOT")
-  local start dir top near found
+  local start dir top near found inside repo
   for start in "${_payload_cwd:-}" . "$REA_ROOT"; do
     [ -n "$start" ] || continue
     dir=$(cd "$start" 2>/dev/null && pwd -P) || continue
-    found=() top="" near=""
+    found=() top="" near="" inside=""
     while [ -n "$dir" ]; do
       if rea_is_project_root "$dir"; then
         near=${near:-$dir}
-        if ! [ "$dir" -ef "$REA_ROOT" ]; then
+        if [ "$dir" -ef "$REA_ROOT" ]; then
+          inside=1
+        else
           [ -n "$top" ] || top=$(git -C "$near" rev-parse --show-toplevel 2>/dev/null) \
             || top=/
           found+=("$dir")
         fi
       fi
-      if [ -n "$top" ] && [ "$dir" -ef "$top" ]; then
-        [ "${#found[@]}" -eq 0 ] || _SHIM_POLICY_ROOTS+=("${found[@]}")
-        return 0
-      fi
+      [ -z "$top" ] || ! [ "$dir" -ef "$top" ] || break
       dir=${dir%/*}
     done
-    if [ "$top" = / ]; then
+    if [ -n "$dir" ] || [ "$top" = / ]; then
+      repo=$top
+      [ "$top" != / ] || repo=$(_shim_repo_top "$near")
+      if [ "$start" = "${_payload_cwd:-}" ] && rea_is_project_root "$REA_ROOT" \
+         && _shim_other_repo "$repo" "$REA_ROOT" "$inside"; then
+        continue
+      fi
       _SHIM_POLICY_ROOTS+=("${found[@]}")
       return 0
     fi

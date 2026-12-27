@@ -12,7 +12,7 @@
 import type { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitToplevel, resolveHookRoots, resolveLocalRoot } from '../../lib/worktree-roots.js';
+import { gitToplevel, resolveHookRoots } from '../../lib/worktree-roots.js';
 import { readStdinWithTimeout } from './payload.js';
 
 /** Set on the extra pass that applies a nested project's rules. */
@@ -47,7 +47,7 @@ function realDir(dir: string): string | null {
 }
 
 /** The folder a call was made from: the payload's `cwd`, else the process's. */
-function callDir(payloadCwd: string): string | null {
+export function callDir(payloadCwd: string): string | null {
   return realDir(payloadCwd) ?? realDir(process.cwd());
 }
 
@@ -62,10 +62,60 @@ const hasRules = (dir: string): boolean =>
   ['policy.yaml', 'HALT'].some((f) => present(path.join(dir, '.rea', f)));
 
 /**
+ * The top of the git repository `dir` is in, or null. When git cannot tell, the
+ * nearest `.git` that leads to a repository decides, as in `_shim_repo_top`.
+ */
+function repositoryOf(dir: string): string | null {
+  const isTop = (d: string): boolean => repositoryId(d) !== undefined;
+  return realDir(gitToplevel(dir)) ?? lineage(dir).find(isTop) ?? null;
+}
+
+/**
+ * What identifies the repository with this top: its shared git folder, the same
+ * for all its worktrees. Reads the files itself, so it works when git does not.
+ * Undefined unless the folder passes git's own test for a repository: a valid
+ * HEAD, objects/ and refs/. Same as `_shim_repo_id`.
+ */
+function repositoryId(top: string | null): string | undefined {
+  if (top === null) return 'none';
+  try {
+    let dir = path.join(top, '.git');
+    if (fs.statSync(dir).isFile()) {
+      const link = /^gitdir: (.+?)\r?$/m.exec(fs.readFileSync(dir, 'utf8'))?.[1];
+      if (link === undefined) return undefined;
+      dir = path.resolve(top, link);
+      const common = path.join(dir, 'commondir');
+      if (present(common)) dir = path.resolve(dir, fs.readFileSync(common, 'utf8').trim());
+    }
+    if (!['objects', 'refs'].every((f) => fs.statSync(path.join(dir, f)).isDirectory())) {
+      return undefined;
+    }
+    const head = fs.readFileSync(path.join(dir, 'HEAD'), 'utf8').split('\n')[0] ?? '';
+    const valid = /^(ref:\s*refs\/.+|[0-9a-f]{40}([0-9a-f]{24})?)$/.test(head);
+    return valid ? fs.realpathSync.native(dir) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The projects in `below`, unless the nearest is known to be in another repository. */
+function inRepositoryOf(top: string, below: string[]): string[] {
+  const nearest = below.find(
+    (dir) => hasRules(dir) || ['.git', '.rea'].every((f) => present(path.join(dir, f))),
+  );
+  const repo = nearest === undefined ? null : repositoryOf(nearest);
+  if (repo === null || !below.includes(repo)) return below.filter(hasRules);
+  const ids = [repositoryId(repo), repositoryId(repositoryOf(top))];
+  if (ids.includes(undefined)) return below.filter(hasRules);
+  // A worktree of the same repository. What is above it is not part of it.
+  return ids[0] === ids[1] ? below.slice(0, below.indexOf(repo) + 1).filter(hasRules) : [];
+}
+
+/**
  * The projects between the call and the root that governs it, nearest first,
- * without that root. Git decides what a repository is: a stray `.git` entry
- * that git ignores must not hide the folders above it. A real repository with
- * its own `.rea/` is a separate project, so the walk stops there.
+ * without that root. They count only when the nearest one is in the governing
+ * repository or a worktree of it. Git decides that: a stray `.git` entry that git ignores must not
+ * hide the folders above it. `_shim_set_policy_roots` follows the same rule.
  *
  * Without git, the nearest project governs, so every project above it is added.
  */
@@ -87,12 +137,7 @@ function nestedProjects(payloadCwd: string): { roots: string[]; auditRoot: strin
   const top = realDir(localRoot);
   const dirs = starts.map(lineage).find((d) => top !== null && d.includes(top));
   if (dirs === undefined || top === null) return none;
-  const roots: string[] = [];
-  for (const dir of dirs.slice(0, dirs.indexOf(top))) {
-    const own = present(path.join(dir, '.git')) && present(path.join(dir, '.rea'));
-    if (own && realDir(resolveLocalRoot(dir)) === dir) break;
-    if (hasRules(dir)) roots.push(dir);
-  }
+  const roots = inRepositoryOf(top, dirs.slice(0, dirs.indexOf(top)));
   const above = dirs.slice(dirs.indexOf(top) + 1).filter(hasRules);
   if (above.length > 0 && gitToplevel(top) === '') roots.push(...above);
   return { roots, auditRoot: commonRoot };

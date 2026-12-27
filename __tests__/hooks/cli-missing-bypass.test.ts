@@ -4,8 +4,8 @@
  *
  *   - the install allowlist reads the package.json of the root the install
  *     runs in, and records its allow in the repository's one audit chain;
- *   - an enforced verification gate lets the recovering install and a few
- *     plain read-only commands through, and refuses everything else;
+ *   - an enforced verification gate lets the recovering install through and
+ *     refuses everything else, also `cat`: a shell function can have that name;
  *   - the editor gate stays precise without jq, and refuses when it cannot
  *     parse the payload at all.
  */
@@ -299,11 +299,6 @@ describe('enforced verification gate with no CLI: shell commands', () => {
     'head -n 5 README.md',
     'wc -l .rea/tasks.jsonl',
     'grep -rn name package.json',
-  ])('lets a plain read-only command through: %s', async (command, { box: { bash } }) => {
-    expect(await bash(VERIFY_BASH, command)).toEqual({ status: 0, stderr: '' });
-  });
-
-  it.for([
     'echo x > .rea/tasks.jsonl',
     'ls > tasklog',
     'ls >tasklog',
@@ -371,17 +366,6 @@ describe('enforced verification gate with no CLI: shell commands', () => {
     expect(r.status).toBe(2);
     expect(r.stderr).toContain('CONFIG-ERROR');
     expect(allows(repo)).toBe(0);
-  });
-
-  it('refuses a read-only name that PATH resolves inside the project', async ({
-    box: { repo, bash },
-  }) => {
-    write(repo, 'bin/ls', '#!/bin/sh\n');
-    fs.chmodSync(path.join(repo, 'bin', 'ls'), 0o755);
-    const r = await bash(VERIFY_BASH, 'ls', {
-      path: `${path.join(repo, 'bin')}:${process.env['PATH'] ?? ''}`,
-    });
-    expect(r.status).toBe(2);
   });
 
   it('refuses an install in a folder with a planted package.json', async ({

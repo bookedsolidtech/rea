@@ -38,7 +38,7 @@ import { parse as parseYaml } from 'yaml';
 import { parsePrePushStdin, runPushGate } from '../hooks/push-gate/index.js';
 import { runBlockedScan, runProtectedScan, type Verdict } from '../hooks/bash-scanner/index.js';
 import { checkHaltRoots, formatHaltBanner } from '../hooks/_lib/halt-check.js';
-import { nestedRuleRoots } from '../hooks/_lib/nested-rules.js';
+import { callDir, nestedRuleRoots } from '../hooks/_lib/nested-rules.js';
 import { resolveHookRoots, resolveReaRoots, resolveCommonRoot, resolveLocalRoot, listSiblingWorktreeRoots } from '../lib/worktree-roots.js';
 import { resolveProtectedPatterns } from '../hooks/_lib/protected-paths.js';
 import { runHookPrIssueLinkGate } from '../hooks/pr-issue-link-gate/index.js';
@@ -53,8 +53,11 @@ import { runHookArchitectureReviewGate } from '../hooks/architecture-review-gate
 import { runHookDangerousBashInterceptor } from '../hooks/dangerous-bash-interceptor/index.js';
 import { runHookLocalReviewGate } from '../hooks/local-review-gate/index.js';
 import { runHookSecretScanner } from '../hooks/secret-scanner/index.js';
-import { runHookBlockedPathsBashGate } from '../hooks/blocked-paths-bash-gate/index.js';
-import { runHookProtectedPathsBashGate } from '../hooks/protected-paths-bash-gate/index.js';
+import { runBlockedPathsBashGate, runHookBlockedPathsBashGate } from '../hooks/blocked-paths-bash-gate/index.js';
+import {
+  runHookProtectedPathsBashGate,
+  runProtectedPathsBashGate,
+} from '../hooks/protected-paths-bash-gate/index.js';
 import { runHookBillingCapHalt } from '../hooks/billing-cap-halt/index.js';
 import { runHookBlockedPathsEnforcer } from '../hooks/blocked-paths-enforcer/index.js';
 import { runHookSettingsProtection } from '../hooks/settings-protection/index.js';
@@ -303,6 +306,26 @@ export async function runHookScanBash(options: HookScanBashOptions): Promise<voi
   if (cmd.length === 0) {
     process.stdout.write(JSON.stringify({ verdict: 'allow' }) + '\n');
     process.exit(0);
+  }
+
+  // The rules of a nested project the call was made in. They only add refusals.
+  const cwd = nested.length > 0 ? callDir(payloadCwd) : null;
+  if (cwd !== null) {
+    const call = {
+      nested: { cwd, auditRoot: commonRoot },
+      stdinOverride: JSON.stringify({ tool_name: 'Bash', cwd, tool_input: { command: cmd } }),
+    };
+    for (const root of nested) {
+      const result =
+        options.mode === 'protected'
+          ? await runProtectedPathsBashGate({ ...call, reaRoot: root, patchSessionOverride: '' })
+          : await runBlockedPathsBashGate({ ...call, reaRoot: root });
+      if (result.exitCode !== 0) {
+        process.stdout.write(JSON.stringify(result.verdict) + '\n');
+        process.stderr.write(result.stderr);
+        process.exit(2);
+      }
+    }
   }
 
   // Load policy. A missing policy file is treated as "no governance" —
