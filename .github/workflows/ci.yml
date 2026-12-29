@@ -29,7 +29,7 @@ jobs:
 
       - name: Setup Node
         # pin: actions/setup-node v4.0.3
-        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
           cache: pnpm
@@ -62,7 +62,7 @@ jobs:
 
       - name: Setup Node
         # pin: actions/setup-node v4.0.3
-        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
           cache: pnpm
@@ -94,7 +94,7 @@ jobs:
 
       - name: Setup Node
         # pin: actions/setup-node v4.0.3
-        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
           cache: pnpm
@@ -134,7 +134,7 @@ jobs:
 
       - name: Setup Node
         # pin: actions/setup-node v4.0.3
-        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
           cache: pnpm
@@ -176,7 +176,7 @@ jobs:
 
       - name: Setup Node
         # pin: actions/setup-node v4.0.3
-        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
           cache: pnpm
@@ -212,7 +212,7 @@ jobs:
 
       - name: Setup Node
         # pin: actions/setup-node v4.0.3
-        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
           cache: pnpm
