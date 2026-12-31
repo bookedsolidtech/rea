@@ -1,5 +1,12 @@
 # @bookedsolid/rea
 
+## 0.54.11
+
+### Patch Changes
+
+- 8dfa342: - `rea doctor` warns when a linked worktree lacks the git hooks the primary checkout runs, because `core.hooksPath` is relative or the worktree has its own path. Git skips missing hooks silently, so commits and pushes from such a worktree were not gated. The README shows a `prepare` script that keeps the path absolute after husky resets it.
+  - `rea upgrade` no longer changes `upgraded_at` in the install manifest when nothing else changed.
+
 ## 0.54.10
 
 ### Patch Changes
@@ -4365,13 +4372,13 @@ codex-review --also-set-cache`) on every push, produced a 1,250-line bash
 
   This release replaces the entire stack with a stateless gate:
 
-                                                                                                                                                git push
-                                                                                                                                                  → .husky/pre-push → rea hook push-gate
-                                                                                                                                                  → codex exec review --base <ref> --json
-                                                                                                                                                  → parse verdict from streamed findings
-                                                                                                                                                  → block on [P1] (blocking) or [P2] when concerns_blocks=true
-                                                                                                                                                  → write .rea/last-review.json + audit record
-                                                                                                                                                  → exit 0 / 1 (HALT) / 2 (blocked)
+                                                                                                                                                  git push
+                                                                                                                                                    → .husky/pre-push → rea hook push-gate
+                                                                                                                                                    → codex exec review --base <ref> --json
+                                                                                                                                                    → parse verdict from streamed findings
+                                                                                                                                                    → block on [P1] (blocking) or [P2] when concerns_blocks=true
+                                                                                                                                                    → write .rea/last-review.json + audit record
+                                                                                                                                                    → exit 0 / 1 (HALT) / 2 (blocked)
 
   Codex is run fresh on every push. No cache. No SHA matching. No receipt
   consultation. When the gate blocks, Claude reads stderr + the
