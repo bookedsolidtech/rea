@@ -1262,6 +1262,14 @@ anything hits disk.
 
 Multi-stream work in linked `git worktree` checkouts is supported out of the box: each worktree keeps its own review snapshots and policy, while the audit chain, kill switch (`rea freeze` stops every stream), verdict cache, and TOFU trust are shared at the primary checkout. Plain checkouts behave exactly as before. Run `rea doctor` inside a worktree to see the topology.
 
+**husky and linked worktrees.** husky sets `core.hooksPath` to the relative path `.husky/_`. Git looks for that folder inside each worktree, and it is generated, not committed. A new linked worktree therefore runs no hooks until you install dependencies in it, and git prints nothing. `rea doctor` warns when this happens. husky sets the relative path again on every install, so make it absolute after husky has run, in the `prepare` script of `package.json`:
+
+```json
+"prepare": "husky && { p=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.husky/_\"; [ -x \"$p/pre-push\" ] && git config core.hooksPath \"$p\" || true; }"
+```
+
+Every worktree then runs the hooks of the primary checkout. If the primary checkout has no `.husky/_/pre-push` yet, the script leaves husky's setting alone. It does the same in a bare or `--separate-git-dir` repository, where git does not record the primary checkout: set an absolute path by hand there, after each install. It needs git 2.31 or later and a POSIX shell.
+
 ## Non-goals
 
 See [What REA is NOT](#what-rea-is-not) above. Every "but what if we
