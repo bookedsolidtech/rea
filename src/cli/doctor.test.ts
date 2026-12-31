@@ -24,6 +24,7 @@ import {
   checkPolicyReaderTier3,
   checkPolicyReaderTierSummary,
   checkPrepareCommitMsgHook,
+  checkWorktreeHooksPath,
   checkSpineInstalled,
   checkTokenEconomy,
   checksFromProbeState,
@@ -1608,6 +1609,174 @@ describe('rea doctor — checkPrepareCommitMsgHook hooks-dir resolution (0.30.1 
     const check = findCheck(checks, 'commit-msg hook installed');
     expect(check?.status).toBe('fail');
     expect(check?.detail).toMatch(/not executable/);
+  });
+
+  // booked#66 — a relative core.hooksPath is resolved inside each worktree, and
+  // husky's generated folder is missing from a new one, so git runs no hooks
+  // there and says nothing.
+  describe('git hooks in linked worktrees', () => {
+    const LABEL = 'git hooks in linked worktrees';
+
+    async function writeHooks(hooksDir: string): Promise<void> {
+      await fs.mkdir(hooksDir, { recursive: true });
+      for (const name of ['pre-commit', 'commit-msg', 'pre-push']) {
+        await fs.writeFile(path.join(hooksDir, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      }
+    }
+
+    async function repoWithWorktree(hooksPath: string): Promise<{ dir: string; wt: string }> {
+      const dir = await initRepo();
+      await writeHooks(path.join(dir, '.husky', '_'));
+      await execFileAsync('git', ['-C', dir, 'commit', '-q', '--allow-empty', '-m', 'init']);
+      const wt = `${dir}-wt`;
+      cleanup.push(wt);
+      await execFileAsync('git', ['-C', dir, 'worktree', 'add', '-q', wt, '-b', 'stream']);
+      await execFileAsync('git', ['-C', dir, 'config', 'core.hooksPath', hooksPath]);
+      return { dir, wt };
+    }
+
+    it('warns from the primary checkout and names the worktree without hooks', async () => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      const check = findCheck(collectChecks(dir), LABEL);
+      expect(check?.status).toBe('warn');
+      expect(check?.detail).toContain(
+        `${wt} (no pre-commit, commit-msg, pre-push in ${wt}/.husky/_)`,
+      );
+      expect(check?.detail).toContain(`git config core.hooksPath "${dir}/.husky/_"`);
+    });
+
+    it('warns the same way from inside the linked worktree', async () => {
+      const { wt } = await repoWithWorktree('.husky/_');
+      expect(checkWorktreeHooksPath(wt)?.status).toBe('warn');
+    });
+
+    it('says nothing once the path is absolute', async () => {
+      const { dir } = await repoWithWorktree('.husky/_');
+      await execFileAsync('git', [
+        '-C',
+        dir,
+        'config',
+        'core.hooksPath',
+        path.join(dir, '.husky', '_'),
+      ]);
+      expect(checkWorktreeHooksPath(dir)).toBeNull();
+    });
+
+    it('says nothing without linked worktrees', async () => {
+      const dir = await initRepo();
+      await writeHooks(path.join(dir, '.husky', '_'));
+      await execFileAsync('git', ['-C', dir, 'config', 'core.hooksPath', '.husky/_']);
+      expect(checkWorktreeHooksPath(dir)).toBeNull();
+    });
+
+    it('only informs when every linked worktree has the hooks', async () => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      await writeHooks(path.join(wt, '.husky', '_'));
+      expect(checkWorktreeHooksPath(dir)?.status).toBe('info');
+    });
+
+    it('counts a hook without an exec bit as missing', async () => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      await writeHooks(path.join(wt, '.husky', '_'));
+      await fs.chmod(path.join(wt, '.husky', '_', 'pre-push'), 0o644);
+      const check = checkWorktreeHooksPath(dir);
+      expect(check?.status).toBe('warn');
+      expect(check?.detail).toContain(`${wt} (no pre-push in`);
+    });
+
+    it('counts a husky stub without its body as missing', async () => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      for (const root of [dir, wt]) {
+        await writeHooks(path.join(root, '.husky'));
+        await fs.mkdir(path.join(root, '.husky', '_'), { recursive: true });
+        for (const name of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'pre-push']) {
+          await fs.writeFile(
+            path.join(root, '.husky', '_', name),
+            '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n',
+            { mode: 0o755 },
+          );
+        }
+      }
+      // Neither checkout has a prepare-commit-msg body, so none is expected.
+      expect(checkWorktreeHooksPath(dir)?.status).toBe('info');
+      await fs.rm(path.join(wt, '.husky', 'pre-push'));
+      expect(checkWorktreeHooksPath(dir)?.detail).toContain(`${wt} (no pre-push in`);
+    });
+
+    it.each([
+      ['empty', '', 'no pre-push, rea push gate in'],
+      ['a no-op', '#!/bin/sh\nexit 0\n', 'no rea push gate in'],
+    ])('counts a pre-push that is %s as ungated', async (_name, body, expected) => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      await writeHooks(path.join(wt, '.husky', '_'));
+      const gate = '#!/bin/sh\nexec rea hook push-gate "$@"\n';
+      await fs.writeFile(path.join(dir, '.husky', '_', 'pre-push'), gate);
+      await fs.writeFile(path.join(wt, '.husky', '_', 'pre-push'), gate);
+      expect(checkWorktreeHooksPath(dir)?.status).toBe('info');
+      await fs.writeFile(path.join(wt, '.husky', '_', 'pre-push'), body);
+      expect(checkWorktreeHooksPath(dir)?.detail).toContain(`${wt} (${expected}`);
+    });
+
+    it('covers prepare-commit-msg when the primary checkout runs one', async () => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      await writeHooks(path.join(wt, '.husky', '_'));
+      await fs.writeFile(path.join(dir, '.husky', '_', 'prepare-commit-msg'), '#!/bin/sh\n', {
+        mode: 0o755,
+      });
+      expect(checkWorktreeHooksPath(dir)?.detail).toContain(`${wt} (no prepare-commit-msg in`);
+    });
+
+    it('accepts a worktree that carries its own absolute path', async () => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      await execFileAsync('git', ['-C', dir, 'config', 'extensions.worktreeConfig', 'true']);
+      await execFileAsync('git', [
+        '-C',
+        wt,
+        'config',
+        '--worktree',
+        'core.hooksPath',
+        path.join(dir, '.husky', '_'),
+      ]);
+      expect(checkWorktreeHooksPath(dir)?.status).toBe('info');
+    });
+
+    it.each([
+      ['relative, with the hooks present at that path', '.husky/_'],
+      ['absolute', 'ABSOLUTE'],
+    ])('warns when a worktree overrides a shared path that is %s', async (_name, shared) => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      await writeHooks(path.join(wt, '.husky', '_'));
+      if (shared === 'ABSOLUTE') {
+        const abs = path.join(dir, '.husky', '_');
+        await execFileAsync('git', ['-C', dir, 'config', 'core.hooksPath', abs]);
+      }
+      await execFileAsync('git', ['-C', dir, 'config', 'extensions.worktreeConfig', 'true']);
+      const empty = path.join(dir, 'no-hooks-here');
+      await execFileAsync('git', ['-C', wt, 'config', '--worktree', 'core.hooksPath', empty]);
+      const check = checkWorktreeHooksPath(dir);
+      expect(check?.status).toBe('warn');
+      expect(check?.detail).toContain(empty);
+    });
+
+    it('does not count the metadata folder of a --separate-git-dir repo', async () => {
+      const top = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rea-doctor-sep-')));
+      cleanup.push(top);
+      const dir = path.join(top, 'main');
+      const wt = path.join(top, 'wt');
+      await execFileAsync('git', ['init', '-q', '--separate-git-dir', path.join(top, 'meta'), dir]);
+      const id = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
+      await execFileAsync('git', ['-C', dir, ...id, 'commit', '-q', '--allow-empty', '-m', 'i']);
+      await execFileAsync('git', ['-C', dir, 'worktree', 'add', '-q', wt, '-b', 'stream']);
+      await execFileAsync('git', ['-C', dir, 'config', 'core.hooksPath', '.husky/_']);
+      await writeHooks(path.join(dir, '.husky', '_'));
+      expect(checkWorktreeHooksPath(dir)?.detail).toContain('1 of 1 linked worktree(s)');
+    });
+
+    it('ignores a worktree whose folder is gone', async () => {
+      const { dir, wt } = await repoWithWorktree('.husky/_');
+      await fs.rm(wt, { recursive: true, force: true });
+      expect(checkWorktreeHooksPath(dir)).toBeNull();
+    });
   });
 
   // Husky 9 layout: core.hooksPath=.husky/_ holds an auto-generated

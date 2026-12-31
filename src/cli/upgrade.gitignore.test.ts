@@ -47,6 +47,49 @@ describe('rea upgrade — BUG-010 gitignore backfill', () => {
     await Promise.all(cleanup.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
   });
 
+  it('leaves the manifest byte-identical when an upgrade changes nothing (booked#66)', async () => {
+    const dir = await makeScratch();
+    cleanup.push(dir);
+    await execFileAsync('git', ['-C', dir, 'init', '--quiet']);
+    process.chdir(dir);
+    await runInit({ yes: true, profile: 'minimal', codex: false });
+    const manifest = path.join(dir, '.rea', 'install-manifest.json');
+
+    await runUpgrade({ yes: true });
+    const first = await fs.readFile(manifest, 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await runUpgrade({ yes: true });
+    expect(await fs.readFile(manifest, 'utf8')).toBe(first);
+
+    // Restoring an edited file is a real upgrade, though every recorded SHA stays.
+    const hook = path.join(dir, '.claude', 'hooks', 'dangerous-bash-interceptor.sh');
+    await fs.appendFile(hook, '# edited\n');
+    await runUpgrade({ yes: true, force: true });
+    expect(await fs.readFile(hook, 'utf8')).not.toContain('# edited');
+    expect(await fs.readFile(manifest, 'utf8')).not.toBe(first);
+
+    // So is restoring the managed fragment of CLAUDE.md.
+    const beforeMd = await fs.readFile(manifest, 'utf8');
+    const md = path.join(dir, 'CLAUDE.md');
+    const original = await fs.readFile(md, 'utf8');
+    const edited = original.replace('**Policy**', '**Edited**');
+    expect(edited).not.toBe(original);
+    await fs.writeFile(md, edited);
+    await runUpgrade({ yes: true });
+    expect(await fs.readFile(md, 'utf8')).toBe(original);
+    expect(await fs.readFile(manifest, 'utf8')).not.toBe(beforeMd);
+
+    // So is a new version.
+    const stale = JSON.parse(first) as Record<string, unknown>;
+    stale['version'] = '0.0.1';
+    stale['upgraded_at'] = '2020-01-01T00:00:00.000Z';
+    await fs.writeFile(manifest, JSON.stringify(stale, null, 2) + '\n');
+    await runUpgrade({ yes: true });
+    const after = JSON.parse(await fs.readFile(manifest, 'utf8')) as Record<string, unknown>;
+    expect(after['version']).not.toBe('0.0.1');
+    expect(after['upgraded_at']).not.toBe('2020-01-01T00:00:00.000Z');
+  });
+
   it('backfills .gitignore managed block on upgrade when consumer has no block', async () => {
     const dir = await makeScratch();
     cleanup.push(dir);

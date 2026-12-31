@@ -14,6 +14,11 @@ import { CodexProbe, type CodexProbeState } from '../gateway/observability/codex
 import {
   inspectPrePushState,
   isHusky9Stub,
+  isLegacyReaManagedFallback,
+  isLegacyReaManagedHuskyGate,
+  isReaManagedFallback,
+  isReaManagedHuskyGate,
+  referencesReviewGate,
   resolveHusky9StubTarget,
   type PrePushDoctorState,
 } from './install/pre-push.js';
@@ -3985,6 +3990,134 @@ function checkWorktreeTopology(baseDir: string): CheckResult {
   };
 }
 
+/** The git hooks rea installs. The rest of husky's stubs do not matter here. */
+const REA_GIT_HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'pre-push'];
+
+/**
+ * What git would run from `hooksDir`: the hook names, plus "rea push gate" when
+ * the pre-push body carries the gate. Only the names would let an emptied or
+ * replaced pre-push in a worktree count as covered. A husky 9 stub exits 0
+ * without a word when its body (`.husky/<name>`) is missing, so the body counts.
+ */
+function runnableHooks(hooksDir: string): string[] {
+  const found: string[] = [];
+  for (const name of REA_GIT_HOOKS) {
+    try {
+      const hook = path.join(hooksDir, name);
+      if ((fs.statSync(hook).mode & 0o111) === 0) continue;
+      let body = fs.readFileSync(hook, 'utf8');
+      if (isHusky9Stub(body)) {
+        const target = resolveHusky9StubTarget(hook);
+        if (target === null) continue;
+        body = fs.readFileSync(target, 'utf8');
+      }
+      if (body.trim().length === 0) continue;
+      found.push(name);
+      if (name === 'pre-push' && carriesPushGate(body)) found.push('rea push gate');
+    } catch {
+      // Missing or unreadable: git does not run it.
+    }
+  }
+  return found;
+}
+
+function carriesPushGate(body: string): boolean {
+  return (
+    isReaManagedHuskyGate(body) ||
+    isLegacyReaManagedHuskyGate(body) ||
+    isReaManagedFallback(body) ||
+    isLegacyReaManagedFallback(body) ||
+    referencesReviewGate(body)
+  );
+}
+
+/** One git config value as git reads it in `root`; '' when unset. */
+function readGitConfig(root: string, type: 'path' | 'bool', key: string): string {
+  try {
+    return execFileSync('git', ['-C', root, 'config', `--type=${type}`, '--get', key], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Linked worktrees that run no hooks although the primary checkout does.
+ *
+ * Git resolves a relative `core.hooksPath` inside EACH worktree. husky 9 sets
+ * `.husky/_`, a generated and gitignored folder, so a new linked worktree
+ * does not have it: git finds no hook there, says nothing, and commits and
+ * pushes run ungated. The other hook checks read one checkout at a time, so
+ * from the primary checkout they all pass.
+ *
+ * With `extensions.worktreeConfig` a worktree can also carry its own path, so
+ * each worktree is judged by the path git uses there. Without it they all
+ * share one value, and an absolute or default path reaches every worktree.
+ *
+ * Returns null when there is nothing to say.
+ */
+export function checkWorktreeHooksPath(baseDir: string): CheckResult | null {
+  const { commonRoot } = resolveReaRoots(baseDir, () => {});
+  // The `.git` test drops removed worktrees, and the metadata folder that git
+  // lists as the main worktree of a bare or `--separate-git-dir` repository.
+  const siblings = listSiblingWorktreeRoots(commonRoot).filter((root) =>
+    fs.existsSync(path.join(root, '.git')),
+  );
+  if (siblings.length === 0) return null;
+
+  const shared = readGitConfig(commonRoot, 'path', 'core.hooksPath');
+  const relative = shared.length > 0 && !path.isAbsolute(shared);
+  const ownPaths = readGitConfig(commonRoot, 'bool', 'extensions.worktreeConfig') === 'true';
+  if (!relative && !ownPaths) return null;
+
+  const hooksDirOf = (root: string): string => {
+    const value = ownPaths ? readGitConfig(root, 'path', 'core.hooksPath') : shared;
+    return value.length > 0 ? path.resolve(root, value) : resolveHooksDirSync(root);
+  };
+  const expected = runnableHooks(hooksDirOf(commonRoot));
+  const ungated: string[] = [];
+  for (const root of siblings) {
+    const hooksDir = hooksDirOf(root);
+    const found = runnableHooks(hooksDir);
+    const missing = expected.filter((name) => !found.includes(name));
+    if (missing.length > 0) {
+      ungated.push(`${root} (no ${missing.join(', ')} in ${hooksDir})`);
+    }
+  }
+
+  const label = 'git hooks in linked worktrees';
+  if (ungated.length === 0) {
+    if (!relative) return null;
+    return {
+      label,
+      status: 'info',
+      detail:
+        `core.hooksPath is relative (${shared}); every linked worktree has the hooks today, ` +
+        'but a new one has them only if that folder is committed',
+    };
+  }
+  const shown = ungated.slice(0, 5);
+  const more = ungated.length - shown.length;
+  let detail =
+    `${ungated.length} of ${siblings.length} linked worktree(s) lack hooks the primary checkout ` +
+    `runs, and git skips them silently: ${shown.join('; ')}${more > 0 ? `; and ${more} more` : ''}.`;
+  if (relative) {
+    detail +=
+      `\n      core.hooksPath is relative (${shared}), so git looks inside each worktree. ` +
+      `Fix now: git config core.hooksPath "${path.join(commonRoot, shared)}"` +
+      '\n      husky sets the relative path again on every install. To keep the fix, set the ' +
+      '"prepare" script in package.json as shown under "Worktrees" in the rea README.';
+  }
+  if (ownPaths) {
+    detail +=
+      '\n      extensions.worktreeConfig is on, so a worktree can carry its own path. To drop it: ' +
+      'git -C <worktree> config --worktree --unset core.hooksPath';
+  }
+  return { label, status: 'warn', detail };
+}
+
 export function collectChecks(
   baseDir: string,
   codexProbeState?: CodexProbeState,
@@ -4098,6 +4231,8 @@ export function collectChecks(
     if (prePushState !== undefined) {
       checks.push(checkPrePushHook(prePushState));
     }
+    const worktreeHooks = checkWorktreeHooksPath(baseDir);
+    if (worktreeHooks !== null) checks.push(worktreeHooks);
     checks.push(checkExtensionFragments(baseDir));
   } else {
     checks.push({

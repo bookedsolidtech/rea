@@ -577,6 +577,12 @@ async function hashInstalled(resolvedRoot: string, relPath: string): Promise<str
   return sha256OfBuffer(buf);
 }
 
+function sameExceptUpgradedAt(a: InstallManifest, b: InstallManifest): boolean {
+  const bare = ({ upgraded_at: _upgradedAt, ...rest }: InstallManifest): string =>
+    JSON.stringify(rest);
+  return bare(a) === bare(b);
+}
+
 export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
   const baseDir = process.cwd();
   const dryRun = options.dryRun === true;
@@ -1147,8 +1153,10 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
   // consumer who upgraded from 0.3.x/0.4.0 was previously seeing
   // `.rea/fingerprints.json` show up as an untracked file; this closes the
   // loop without touching operator-authored gitignore lines.
+  let gitignoreWritten = false;
   if (!dryRun) {
     const gi = await ensureReaGitignore(resolvedRoot);
+    gitignoreWritten = gi.action === 'created' || gi.action === 'updated';
     if (gi.action === 'created') {
       console.log(`  + ${path.relative(resolvedRoot, gi.path)} (managed block written)`);
     } else if (gi.action === 'updated') {
@@ -1195,7 +1203,24 @@ export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
     ...(isBootstrap ? { bootstrap: true } : {}),
     files: finalFileEntries,
   };
-  const manifestPath = await writeManifestAtomic(resolvedRoot, freshManifest);
+  // When the upgrade wrote no file and nothing but the timestamp would change,
+  // keep the manifest as it is. It is a tracked file, so a new `upgraded_at`
+  // alone left the tree dirty after every no-op upgrade. The writes matter on
+  // their own: restoring an edited file brings back the SHA already recorded.
+  const manifestUnchanged =
+    existingManifest !== null &&
+    applied.length === 0 &&
+    mdResult.action !== 'written' &&
+    settingsResult.addedCount === 0 &&
+    settingsResult.removedCount === 0 &&
+    !gitignoreWritten &&
+    selfPinResult.action !== 'wrote' &&
+    selfPinResult.action !== 'bumped' &&
+    sameExceptUpgradedAt(existingManifest, freshManifest);
+  const manifestPath = await writeManifestAtomic(
+    resolvedRoot,
+    manifestUnchanged ? existingManifest : freshManifest,
+  );
 
   console.log('');
   log(
